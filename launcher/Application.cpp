@@ -1121,7 +1121,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
                     timeout.setInterval(5000);
                     connect(&timeout, &QTimer::timeout, &pullLoop, &QEventLoop::quit);
                     timeout.start();
-                    pullLoop.exec();
+                    pullLoop.exec(QEventLoop::ExcludeUserInputEvents);
                 }
             }
         }
@@ -1871,6 +1871,13 @@ bool Application::launch(MinecraftInstance* instance,
             m_startupRetryTimer->stop();
             performStartupSync();
         }
+        return false;
+    }
+
+    // A launch can be re-entered from a nested event loop (e.g. a click while
+    // a blocking sync runs during launch); never start two controllers.
+    if (instance->launchController()) {
+        qDebug() << "Launch already in progress for" << instance->id() << "- ignoring re-entrant launch request";
         return false;
     }
 

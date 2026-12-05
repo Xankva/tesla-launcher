@@ -82,7 +82,9 @@ SyncHttpResult executeWithRateLimitRetry(const std::function<QNetworkReply*()>& 
         }
         QEventLoop loop;
         QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
+        // Exclude user input: this may run on the UI thread (manifest commit
+        // during launch), and a re-entrant click would re-enter launch().
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
 
         result.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         result.body = reply->readAll();
@@ -403,7 +405,7 @@ void TeslaSyncEngine::refreshInstanceSyncStates()
         QNetworkReply* reply = nam->get(request);
         QEventLoop loop;
         connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
 
         QByteArray data = reply->readAll();
         int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -697,6 +699,12 @@ TeslaSync::Manifest TeslaSyncEngine::generateManifestFromRoot(const QString& ins
             entry.type = TeslaSync::FileType::File;
             entry.size = info.size();
             entry.checksum = TeslaSync::calculateFileHash(filePath);
+            // Unreadable or vanished files (e.g. lock files) hash to an empty
+            // string; they cannot be addressed by the content-addressed blob
+            // store, so leave them out rather than uploading an invalid entry.
+            if (entry.checksum.isEmpty()) {
+                continue;
+            }
             QFile::Permissions perms = info.permissions();
             QString permStr;
             permStr += (perms & QFile::ReadOwner) ? 'r' : '-';
@@ -825,6 +833,12 @@ bool TeslaSyncEngine::uploadManifestWith(const TeslaSync::RequestContext& ctx, c
         QFile file(localPath);
         if (!file.open(QIODevice::ReadOnly)) {
             qWarning() << "Failed to open file for upload:" << localPath;
+            continue;
+        }
+
+        // Empty files carry no content; other devices recreate them locally.
+        if (entry.size == 0) {
+            file.close();
             continue;
         }
 
@@ -1430,6 +1444,24 @@ void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx, cons
             progress.status = TeslaSync::SyncStatus::Running;
         }
         emit syncProgress(syncId, d->activeSyncs[syncId]);
+
+        // Empty files carry no content: create them locally instead of
+        // requesting a blob (an empty file's hash is never stored server-side,
+        // so the download would 404 on every sync).
+        if (entry.size == 0) {
+            const QString emptyPath = rootDir.absoluteFilePath(entry.path);
+            QFileInfo emptyInfo(emptyPath);
+            if (!emptyInfo.dir().exists()) {
+                emptyInfo.dir().mkpath(".");
+            }
+            QFile emptyFile(emptyPath);
+            if (emptyFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                emptyFile.close();
+            }
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs[syncId].filesCompleted++;
+            continue;
+        }
 
         // Get download URL
         QUrl downloadUrl(baseUrl + "/api/v1/blobs/" + entry.checksum + "/download");
@@ -2225,6 +2257,20 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
         merged.revision = remote.revision;
     } else {
         commitOk = uploadManifestWith(ctx, merged, instanceRoot, localId);
+    }
+
+    // Mirror the authoritative state under the local instance id: the
+    // instance list addresses instances by their local id, while the cloud
+    // uses the Tesla instance id (they can differ).
+    if (commitOk) {
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& state = d->instanceSyncStates[localId];
+            state.synced = true;
+            state.lastSyncedAt = now;
+        }
+        emit instanceSyncStateChanged(localId, true, now);
     }
 
     // 8. Record the new base so the next cycle has a proper baseline.

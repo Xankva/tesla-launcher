@@ -83,9 +83,14 @@ private slots:
 
 private:
     static QString formatBytes(qint64 bytes);
-    bool checkCloudConnectivity(bool force = false);
+    // Connectivity is checked asynchronously: a blocking HTTP round-trip on
+    // the UI thread froze the settings dialog whenever the cloud was slow.
+    bool cachedCloudConnectivity() const;
+    void refreshCloudConnectivity(bool force = false);
+    void setCloudConnectivity(bool connected);
     bool m_connectivityCached = false;
     bool m_connectivityValue = false;
+    bool m_connectivityInFlight = false;
     qint64 m_connectivityCheckedAtMs = 0;
     MinecraftInstance* findInstance(const QString& instanceId) const;
     static QString instanceVersion(MinecraftInstance* instance);

@@ -1983,28 +1983,11 @@ void MainWindow::onTeslaSyncCompleted(const QString& syncId, bool success, const
 
 void MainWindow::onInstanceLaunched(const QString& instanceId)
 {
-    // Sync instance before launching - upload local changes to cloud
-    if (!APPLICATION->authManager()->isMicrosoftAccount()) {
-        return;
-    }
-
-    MinecraftInstance* inst = APPLICATION->instances()->getInstanceById(instanceId);
-    if (!inst) {
-        return;
-    }
-
-    // Generate manifest and upload before launch
-    auto* syncEngine = APPLICATION->syncEngine();
-    auto manifest = syncEngine->generateManifest(inst);
-
-    if (manifest.files.isEmpty()) {
-        return; // Nothing to sync
-    }
-
-    // Try to upload - if instance not linked yet, this creates it
-    if (syncEngine->uploadManifest(manifest, inst)) {
-        qInfo() << "Pre-launch sync uploaded manifest for instance:" << instanceId;
-    }
+    // Pre-launch synchronization is performed by Application::launch (a
+    // three-way incremental pull before the game starts). A separate blind
+    // manifest upload here used to race that pull and block the UI thread
+    // inside a nested event loop, which could re-enter launch and crash.
+    Q_UNUSED(instanceId);
 }
 
 void MainWindow::onInstanceClosed(const QString& instanceId)

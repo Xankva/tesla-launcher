@@ -11,7 +11,7 @@ services:
     name: teslalauncher-api
     runtime: docker
     plan: free
-    region: frankfurt
+    region: singapore
     rootDir: backend
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health

@@ -397,8 +397,12 @@ void TeslaCloudPage::updateAuthUI()
     m_accountEmailLabel->setVisible(authenticated);
     m_accountDevicesLabel->setVisible(authenticated);
 
-    // Determine cloud connection status
-    const bool cloudConnected = authenticated && microsoft && account && checkCloudConnectivity();
+    // Determine cloud connection status from the cached value; a stale cache
+    // triggers an asynchronous refresh that updates the UI when it returns.
+    if (authenticated && microsoft && account) {
+        refreshCloudConnectivity();
+    }
+    const bool cloudConnected = authenticated && microsoft && account && cachedCloudConnectivity();
 
     if (cloudConnected) {
         m_authStatusLabel->setText(tr("Connected"));
@@ -428,78 +432,63 @@ void TeslaCloudPage::updateAuthUI()
     updateStorageUsage();
 }
 
-bool TeslaCloudPage::checkCloudConnectivity(bool force)
+bool TeslaCloudPage::cachedCloudConnectivity() const
 {
-    // Connectivity is expensive (a blocking HTTP round-trip on the UI
-    // thread) and updateAuthUI() runs on several state-change signals, so
-    // reuse a recent result instead of issuing a request per repaint.
-    constexpr qint64 kCacheMs = 10000;
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (!force && m_connectivityCached && (nowMs - m_connectivityCheckedAtMs) < kCacheMs) {
-        return m_connectivityValue;
-    }
+    return m_connectivityCached ? m_connectivityValue : true;
+}
 
-    auto* authManager = APPLICATION->authManager();
-    if (!authManager || !authManager->networkManager()) {
-        return false;
-    }
-
-    auto makeRequest = [this, authManager](const QString& accessToken) -> std::pair<int, bool> {
-        QUrl url(authManager->apiBaseUrl().toString() + "/api/v1/auth/me");
-        QNetworkRequest request(url);
-        request.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
-
-        QNetworkReply* reply = authManager->networkManager()->get(request);
-        if (!reply) {
-            return {0, false};
-        }
-        QEventLoop loop;
-        QTimer timeoutTimer;
-        timeoutTimer.setSingleShot(true);
-        timeoutTimer.setInterval(3000); // 3 second timeout
-
-        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        connect(&timeoutTimer, &QTimer::timeout, &loop, &QEventLoop::quit);
-
-        timeoutTimer.start();
-        loop.exec();
-
-        int status = 0;
-        if (!timeoutTimer.isActive()) {
-            // Timeout - treat as offline
-            reply->abort();
-            status = 0;
-        } else {
-            status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        }
-        reply->deleteLater();
-        return {status, (status >= 200 && status < 300)};
-    };
-
-    // Try with current token
-    QString accessToken = authManager->accessToken();
-    auto [status, connected] = makeRequest(accessToken);
-
-    // If 401, try to refresh token and retry once
-    if (status == 401 && authManager->ensureValidToken()) {
-        // Wait a bit for async refresh to complete
-        QEventLoop loop;
-        QTimer::singleShot(500, &loop, &QEventLoop::quit);
-        loop.exec();
-
-        // Retry with new token
-        accessToken = authManager->accessToken();
-        if (!accessToken.isEmpty()) {
-            auto [newStatus, newConnected] = makeRequest(accessToken);
-            status = newStatus;
-            connected = newConnected;
-        }
-    }
-
+void TeslaCloudPage::setCloudConnectivity(bool connected)
+{
     m_connectivityCached = true;
     m_connectivityValue = connected;
     m_connectivityCheckedAtMs = QDateTime::currentMSecsSinceEpoch();
-    return connected;
+    m_connectivityInFlight = false;
+}
+
+void TeslaCloudPage::refreshCloudConnectivity(bool force)
+{
+    // Reuse a recent result; the request is also skipped while one is
+    // already in flight.
+    constexpr qint64 kCacheMs = 10000;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_connectivityInFlight) {
+        return;
+    }
+    if (!force && m_connectivityCached && (nowMs - m_connectivityCheckedAtMs) < kCacheMs) {
+        return;
+    }
+
+    auto* authManager = APPLICATION->authManager();
+    if (!authManager || !authManager->networkManager() || !authManager->isAuthenticated()) {
+        setCloudConnectivity(false);
+        return;
+    }
+
+    const QString accessToken = authManager->accessToken();
+    if (accessToken.isEmpty()) {
+        setCloudConnectivity(false);
+        return;
+    }
+
+    QUrl url(authManager->apiBaseUrl().toString() + "/api/v1/auth/me");
+    QNetworkRequest request(url);
+    request.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+    request.setTransferTimeout(10000);
+
+    QNetworkReply* reply = authManager->networkManager()->get(request);
+    if (!reply) {
+        setCloudConnectivity(false);
+        return;
+    }
+    m_connectivityInFlight = true;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        reply->deleteLater();
+        setCloudConnectivity(status >= 200 && status < 300);
+        // Refresh the labels with the real result (no further request: the
+        // cache was just updated).
+        updateAuthUI();
+    });
 }
 
 void TeslaCloudPage::updateDeviceList()
