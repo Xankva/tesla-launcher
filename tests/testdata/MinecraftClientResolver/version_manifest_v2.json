@@ -1,0 +1,36 @@
+{
+  "latest": {
+    "release": "26.3",
+    "snapshot": "26.4-preview.1"
+  },
+  "versions": [
+    {
+      "id": "1.21.4",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/256c9d8059c0430ad426016ec35858e6ad90436f/1.21.4.json",
+      "time": "2024-06-18T14:30:00+00:00",
+      "releaseTime": "2024-06-18T14:30:00+00:00"
+    },
+    {
+      "id": "1.21.5",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/e8c54e870c007672d6babe958f2878445486a4f1/1.21.5.json",
+      "time": "2025-06-18T14:30:00+00:00",
+      "releaseTime": "2025-06-18T14:30:00+00:00"
+    },
+    {
+      "id": "26.2",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/3107c93afb7c2440bb451bb9e029330de2a548ee/26.2.json",
+      "time": "2026-06-18T14:30:00+00:00",
+      "releaseTime": "2026-06-18T14:30:00+00:00"
+    },
+    {
+      "id": "26.3",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/754b6bcf687e94523b96959bb4b55345144b4c70/26.3.json",
+      "time": "2026-11-18T14:30:00+00:00",
+      "releaseTime": "2026-11-18T14:30:00+00:00"
+    }
+  ]
+}

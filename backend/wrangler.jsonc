@@ -1,0 +1,30 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "teslalauncher-api",
+	"main": "worker_entry.py",
+	"compatibility_flags": [
+		"python_workers"
+	],
+	"compatibility_date": "2026-12-05",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "teslalauncher",
+			"database_id": "edd02aa5-53ad-453f-ba9f-510194f80fda"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "BLOBS",
+			"bucket_name": "teslalauncher-blobs"
+		}
+	],
+	"vars": {
+		"WORKER_RUNTIME": "1"
+	},
+	"python_modules": {
+		"exclude": [
+			"**/*.pyc"
+		]
+	}
+}

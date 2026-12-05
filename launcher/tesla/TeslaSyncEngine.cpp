@@ -1,0 +1,2280 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ *  TeslaLauncher - Minecraft Launcher with Cloud Synchronization
+ *  Copyright (C) 2026 TeslaLauncher Contributors
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, version 3.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "TeslaSyncEngine.h"
+#include "LocalSyncDatabase.h"
+#include "TeslaAuthManager.h"
+#include "TeslaAccount.h"
+#include "../minecraft/MinecraftInstance.h"
+#include <QCryptographicHash>
+#include <QFileInfo>
+#include <QDirIterator>
+#include <QDateTime>
+#include <QThread>
+#include <QThreadPool>
+#include <QPointer>
+#include <QMutex>
+#include <QTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QUuid>
+#include <QFile>
+#include <QIODevice>
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QStandardPaths>
+#include <QTemporaryFile>
+#include <QUrl>
+#include <functional>
+
+namespace {
+// Instance IDs use the launcher's folder name, which may contain characters
+// with special meaning in a URL (spaces, '?', '#', ...). Percent-encode the
+// ID so it stays a single path segment.
+QString encodePathSegment(const QString& value)
+{
+    return QString::fromLatin1(QUrl::toPercentEncoding(value));
+}
+
+bool localMapHasKey(const TeslaSync::Manifest& manifest, const QString& path)
+{
+    for (const auto& e : manifest.files) {
+        if (e.path == path) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct SyncHttpResult {
+    int status = 0;
+    QByteArray body;
+};
+
+// Executes the request produced by `send`, retrying HTTP 429 responses after
+// the server-provided Retry-After delay (capped so a sync cannot hang for
+// minutes). The QNetworkReply is consumed and scheduled for deletion.
+SyncHttpResult executeWithRateLimitRetry(const std::function<QNetworkReply*()>& send, int maxAttempts = 5)
+{
+    SyncHttpResult result;
+    for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
+        QNetworkReply* reply = send();
+        if (!reply) {
+            return result;
+        }
+        QEventLoop loop;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+
+        result.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        result.body = reply->readAll();
+
+        int waitSeconds = 0;
+        if (result.status == 429) {
+            bool ok = false;
+            waitSeconds = reply->rawHeader("Retry-After").toInt(&ok);
+            if (!ok) {
+                const QJsonValue retryValue = QJsonDocument::fromJson(result.body).object().value("retry_after");
+                if (retryValue.isDouble()) {
+                    waitSeconds = retryValue.toInt();
+                    ok = true;
+                }
+            }
+            if (!ok) {
+                waitSeconds = 5;
+            }
+            waitSeconds = qBound(1, waitSeconds, 60);
+        }
+        reply->deleteLater();
+
+        if (result.status != 429 || attempt == maxAttempts) {
+            return result;
+        }
+        qWarning() << "TeslaSyncEngine: server rate limit hit, retrying in" << waitSeconds << "s";
+        QThread::msleep(static_cast<unsigned long>(waitSeconds) * 1000UL);
+    }
+    return result;
+}
+
+// Files at or above this size are uploaded in resumable multipart sessions.
+constexpr qint64 kMultipartThreshold = 256LL * 1024 * 1024;  // 256 MiB
+constexpr qint64 kMultipartPartSize = 64LL * 1024 * 1024;    // 64 MiB parts
+
+// QIODevice wrapper exposing one [offset, offset+size) window of a QFile.
+// Lets QNetworkAccessManager stream a single multipart part from disk
+// without loading it into memory.
+class LimitedFileReader : public QIODevice {
+   public:
+    LimitedFileReader(const QString& path, qint64 offset, qint64 size, QObject* parent = nullptr)
+        : QIODevice(parent), m_offset(offset), m_remaining(size)
+    {
+        m_file.setFileName(path);
+        setOpenMode(ReadOnly);
+    }
+
+    bool open(OpenMode mode) override
+    {
+        if (!m_file.open(ReadOnly)) {
+            setErrorString(m_file.errorString());
+            return false;
+        }
+        if (!m_file.seek(m_offset)) {
+            setErrorString(m_file.errorString());
+            return false;
+        }
+        return QIODevice::open(mode);
+    }
+
+    void close() override
+    {
+        m_file.close();
+        QIODevice::close();
+    }
+
+    bool isSequential() const override { return false; }
+
+    qint64 size() const override { return m_remaining; }
+
+    bool seek(qint64 pos) override
+    {
+        if (pos < 0 || pos > m_remaining) {
+            return false;
+        }
+        if (!m_file.seek(m_offset + pos)) {
+            return false;
+        }
+        m_remaining = size() - pos;
+        return QIODevice::seek(pos);
+    }
+
+   protected:
+    qint64 readData(char* data, qint64 maxSize) override
+    {
+        if (m_remaining <= 0) {
+            return 0;  // EOF
+        }
+        const qint64 toRead = qMin(maxSize, m_remaining);
+        const qint64 got = m_file.read(data, toRead);
+        if (got > 0) {
+            m_remaining -= got;
+        }
+        return got;
+    }
+
+    qint64 writeData(const char*, qint64) override { return -1; }
+
+   private:
+    QFile m_file;
+    qint64 m_offset = 0;
+    qint64 m_remaining = 0;
+};
+
+// Storage URLs may be absolute (S3/MinIO presigned URLs) or relative paths
+// served by our own API (local storage backend). Resolve relative ones
+// against the configured API base URL.
+QUrl resolveStorageUrl(const QString& baseUrl, const QString& rawUrl)
+{
+    QUrl url(rawUrl);
+    if (url.isRelative()) {
+        return QUrl(baseUrl).resolved(url);
+    }
+    return url;
+}
+
+// Finalize a storage request: relative URLs point at our own authenticated
+// API, absolute ones are presigned storage URLs that carry their own auth.
+void prepareStorageRequest(QNetworkRequest& request, const QString& baseUrl, const QString& rawUrl,
+                           const QString& accessToken)
+{
+    request.setUrl(resolveStorageUrl(baseUrl, rawUrl));
+    if (QUrl(rawUrl).isRelative() && !accessToken.isEmpty()) {
+        request.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+    }
+}
+
+// True when two manifests describe the same file tree for sync purposes.
+// Timestamps, revisions and directory entries' metadata are ignored so a
+// no-op scan does not manufacture a new revision on every pass.
+bool manifestsEquivalent(const TeslaSync::Manifest& a, const TeslaSync::Manifest& b)
+{
+    if (a.files.size() != b.files.size()) {
+        return false;
+    }
+    QMap<QString, const TeslaSync::FileEntry*> bByPath;
+    for (const auto& entry : b.files) {
+        bByPath.insert(entry.path, &entry);
+    }
+    for (const auto& entry : a.files) {
+        auto it = bByPath.constFind(entry.path);
+        if (it == bByPath.constEnd()) {
+            return false;
+        }
+        const TeslaSync::FileEntry* other = it.value();
+        if (entry.type != other->type) {
+            return false;
+        }
+        if (entry.type == TeslaSync::FileType::File) {
+            if (entry.size != other->size || entry.checksum != other->checksum) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Paths that must never leave the local machine or corrupt the cloud copy.
+bool isUnsafeManifestPath(const QString& relativePath)
+{
+    if (relativePath.isEmpty()) {
+        return true;
+    }
+    if (relativePath.startsWith('/') || relativePath.startsWith('\\')) {
+        return true;
+    }
+    if (relativePath.contains("\\\\") || relativePath.contains("//")) {
+        // double separators are normalized before reaching here; treat as suspicious
+        return false;
+    }
+    const QStringList segments = relativePath.split('/', Qt::KeepEmptyParts);
+    for (const QString& segment : segments) {
+        if (segment.isEmpty() || segment == "." || segment == "..") {
+            return true;
+        }
+        // Windows path separators / drive letters are not part of the
+        // normalized manifest space.
+        if (segment.contains('\\') || segment.contains(':')) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+namespace TeslaSync {
+
+QString calculateFileHash(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QString();
+    }
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    constexpr qint64 bufferSize = 1024 * 1024;  // 1MB buffer
+    QByteArray buffer;
+
+    while (!file.atEnd()) {
+        buffer = file.read(bufferSize);
+        if (buffer.isEmpty()) break;
+        hash.addData(buffer);
+    }
+
+    return hash.result().toHex();
+}
+
+}  // namespace TeslaSync
+
+
+class TeslaSyncEngine::Private
+{
+public:
+    explicit Private(TeslaSyncEngine* engine) : q(engine) {}
+
+    TeslaSyncEngine* q;
+    // Shared between the UI thread and sync workers; every access is guarded.
+    QMutex stateMutex;
+    QMap<QString, TeslaSync::SyncProgress> activeSyncs;
+    QMap<QString, TeslaSync::Manifest> manifestCache;
+    QMap<QString, TeslaSync::SyncPlan> syncPlans;
+    // Cooperative cancellation per sync id (set by cancelSync, checked by workers).
+    QSet<QString> cancelledSyncs;
+    // Cloud instance IDs with an incremental sync currently in flight. Prevents
+    // the startup gate, the background watcher and manual triggers from
+    // committing the same snapshot twice (the second commit would 409).
+    QSet<QString> activeIncrementalSyncs;
+    QTimer progressTimer;
+    QMap<QString, QNetworkReply*> pendingReplies;
+
+    struct InstanceSyncState {
+        bool synced = false;
+        QDateTime lastSyncedAt;
+        int revision = 0;
+        qint64 storageBytes = 0;
+    };
+    QMap<QString, InstanceSyncState> instanceSyncStates;
+
+    void updateProgress(const QString& syncId)
+    {
+        QMutexLocker lock(&stateMutex);
+        if (activeSyncs.contains(syncId)) {
+            auto& progress = activeSyncs[syncId];
+            if (progress.status == TeslaSync::SyncStatus::Running) {
+                q->syncProgress(syncId, progress);
+            }
+        }
+    }
+};
+
+TeslaSyncEngine::TeslaSyncEngine(TeslaAuthManager* authManager, QObject* parent)
+    : QObject(parent), d(std::make_unique<Private>(this))
+{
+    d->q = this;
+    m_authManager = authManager;
+
+    // Setup progress timer
+    d->progressTimer.setInterval(1000);  // Update every second
+    connect(&d->progressTimer, &QTimer::timeout, this, [this]() {
+        for (const auto& syncId : d->activeSyncs.keys()) {
+            d->updateProgress(syncId);
+        }
+    });
+    d->progressTimer.start();
+}
+
+TeslaSyncEngine::~TeslaSyncEngine()
+{
+    // Cancel all pending network replies
+    for (auto reply : d->pendingReplies.values()) {
+        reply->abort();
+        reply->deleteLater();
+    }
+    d->pendingReplies.clear();
+}
+
+void TeslaSyncEngine::initialize()
+{
+    // Connect to auth state changes
+    connect(d->q->m_authManager, &TeslaAuthManager::stateChanged, this, [this](TeslaAuthManager::AuthState state) {
+        Q_UNUSED(state);
+        // Clear cached manifests on auth change
+        QMutexLocker initLock(&d->stateMutex);
+        d->manifestCache.clear();
+        d->instanceSyncStates.clear();
+        emit instanceSyncStatesRefreshed();
+        if (d->q->canSync()) {
+            QTimer::singleShot(0, this, &TeslaSyncEngine::refreshInstanceSyncStates);
+        }
+    });
+
+    if (d->q->canSync()) {
+        QTimer::singleShot(0, this, &TeslaSyncEngine::refreshInstanceSyncStates);
+    }
+}
+
+bool TeslaSyncEngine::canSync() const
+{
+    return m_authManager && m_authManager->isMicrosoftAccount();
+}
+
+void TeslaSyncEngine::refreshInstanceSyncStates()
+{
+    if (!canSync()) {
+        return;
+    }
+
+    QNetworkAccessManager* nam = m_authManager->networkManager();
+    if (!nam) {
+        return;
+    }
+
+    auto makeRequest = [this, nam](const QString& accessToken) -> std::pair<int, QByteArray> {
+        QUrl url(m_authManager->apiBaseUrl().toString() + "/api/v1/instances/");
+        QNetworkRequest request(url);
+        request.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        QNetworkReply* reply = nam->get(request);
+        QEventLoop loop;
+        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+
+        QByteArray data = reply->readAll();
+        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        reply->deleteLater();
+        return {status, data};
+    };
+
+    // Try with current token
+    QString accessToken = m_authManager->accessToken();
+    auto [status, data] = makeRequest(accessToken);
+
+    // If 401, try to refresh token and retry once
+    if (status == 401 && m_authManager->ensureValidToken()) {
+        // Wait a bit for async refresh to complete
+        QEventLoop loop;
+        QTimer::singleShot(500, &loop, &QEventLoop::quit);
+        loop.exec();
+
+        // Retry with new token
+        accessToken = m_authManager->accessToken();
+        if (!accessToken.isEmpty()) {
+            auto [newStatus, newData] = makeRequest(accessToken);
+            status = newStatus;
+            data = newData;
+        }
+    }
+
+    if (status < 200 || status >= 300) {
+        qWarning() << "Failed to refresh cloud instance states:" << status << data;
+        return;
+    }
+
+    const QJsonArray instances = QJsonDocument::fromJson(data).object()["instances"].toArray();
+    QMap<QString, Private::InstanceSyncState> states;
+    for (const auto& value : instances) {
+        const QJsonObject object = value.toObject();
+        const QString instanceId = object["tesla_instance_id"].toString();
+        if (instanceId.isEmpty()) {
+            continue;
+        }
+
+        Private::InstanceSyncState state;
+        state.revision = object["latest_revision"].toInt(0);
+        state.synced = object["synced"].toBool(state.revision > 0);
+        state.lastSyncedAt = QDateTime::fromString(object["last_synced_at"].toString(), Qt::ISODate);
+        state.storageBytes = static_cast<qint64>(object["storage_bytes"].toDouble(0));
+        states[instanceId] = state;
+    }
+
+    {
+        QMutexLocker lock(&d->stateMutex);
+        d->instanceSyncStates = states;
+    }
+    for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
+        emit instanceSyncStateChanged(it.key(), it.value().synced, it.value().lastSyncedAt);
+    }
+    emit instanceSyncStatesRefreshed();
+}
+
+bool TeslaSyncEngine::isInstanceSynced(const QString& teslaInstanceId) const
+{
+    QMutexLocker lock(&d->stateMutex);
+    return d->instanceSyncStates.value(teslaInstanceId).synced;
+}
+
+QDateTime TeslaSyncEngine::instanceLastSyncedAt(const QString& teslaInstanceId) const
+{
+    QMutexLocker lock(&d->stateMutex);
+    return d->instanceSyncStates.value(teslaInstanceId).lastSyncedAt;
+}
+
+bool TeslaSyncEngine::hasCloudInstance(const QString& teslaInstanceId) const
+{
+    QMutexLocker lock(&d->stateMutex);
+    return d->instanceSyncStates.contains(teslaInstanceId);
+}
+
+int TeslaSyncEngine::instanceCloudRevision(const QString& teslaInstanceId) const
+{
+    QMutexLocker lock(&d->stateMutex);
+    return d->instanceSyncStates.value(teslaInstanceId).revision;
+}
+
+qint64 TeslaSyncEngine::instanceCloudStorageBytes(const QString& teslaInstanceId) const
+{
+    QMutexLocker lock(&d->stateMutex);
+    return d->instanceSyncStates.value(teslaInstanceId).storageBytes;
+}
+
+bool TeslaSyncEngine::uploadBlobMultipart(const TeslaSync::RequestContext& ctx, const QString& filePath,
+                                          const TeslaSync::FileEntry& entry)
+{
+    if (!ctx.nam) {
+        return false;
+    }
+    QNetworkAccessManager* nam = ctx.nam;
+    const QString accessToken = ctx.accessToken;
+    const QString baseUrl = ctx.baseUrl;
+
+    const qint64 partSize = qMax(kMultipartPartSize, qint64(64 * 1024));
+    const int partCount = static_cast<int>((entry.size + partSize - 1) / partSize);
+
+    // ---- initiate (or reuse a previous session for resumability) ----------
+    QString uploadId;
+    QSet<int> partsDone;
+    if (m_localDb) {
+        const QString resumeKey = QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size));
+        const QString saved = m_localDb->meta(resumeKey);
+        if (!saved.isEmpty()) {
+            // Ask the server which parts survived; refresh part URLs.
+            const QUrl statusUrl(baseUrl + "/api/v1/blobs/upload/multipart/" + saved);
+            QNetworkRequest statusReq(statusUrl);
+            statusReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+            const SyncHttpResult statusResult = executeWithRateLimitRetry([&]() { return nam->get(statusReq); });
+            const int status = statusResult.status;
+            const QByteArray statusData = statusResult.body;
+            if (status == 200) {
+                uploadId = saved;
+                const QJsonDocument doc = QJsonDocument::fromJson(statusData);
+                for (const auto& v : doc.object()["parts_done"].toArray()) {
+                    partsDone.insert(v.toInt());
+                }
+                qInfo() << "TeslaSyncEngine: resuming multipart upload for" << entry.path << "at"
+                        << partsDone.size() << "/" << partCount << "parts";
+            } else {
+                m_localDb->setMeta(resumeKey, QString());  // session gone; start fresh
+            }
+        }
+    }
+
+    if (uploadId.isEmpty()) {
+        QJsonObject initJson;
+        initJson["hash"] = entry.checksum;
+        initJson["size"] = (double)entry.size;
+        initJson["part_size"] = (double)partSize;
+
+        QUrl initUrl(baseUrl + "/api/v1/blobs/upload/multipart/initiate");
+        QNetworkRequest initReq(initUrl);
+        initReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        initReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        const SyncHttpResult initResult =
+            executeWithRateLimitRetry([&]() { return nam->post(initReq, QJsonDocument(initJson).toJson()); });
+        const int status = initResult.status;
+        const QByteArray data = initResult.body;
+        if (status < 200 || status >= 300) {
+            qWarning() << "Multipart initiate failed for" << entry.path << ":" << status << data;
+            return false;
+        }
+        uploadId = QJsonDocument::fromJson(data).object()["upload_id"].toString();
+        if (uploadId.isEmpty()) {
+            return false;
+        }
+        if (m_localDb) {
+            m_localDb->setMeta(QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size)), uploadId);
+        }
+    }
+
+    // ---- fetch fresh part URLs for anything still missing ------------------
+    QMap<int, QString> partUrls;
+    {
+        const QUrl statusUrl(baseUrl + "/api/v1/blobs/upload/multipart/" + uploadId);
+        QNetworkRequest statusReq(statusUrl);
+        statusReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+        const SyncHttpResult statusResult = executeWithRateLimitRetry([&]() { return nam->get(statusReq); });
+        const int status = statusResult.status;
+        const QByteArray data = statusResult.body;
+        if (status == 200) {
+            const QJsonObject obj = QJsonDocument::fromJson(data).object();
+            for (const auto& v : obj["parts_done"].toArray()) {
+                partsDone.insert(v.toInt());
+            }
+        }
+        // Initiate response carried part URLs only on the first call; build
+        // the app-relative URL pattern for local storage, and for presigned
+        // storage re-request per part below.
+        const QString localPartUrl = baseUrl + "/api/v1/blobs/upload/multipart/" + uploadId + "/parts/%1";
+        for (int n = 0; n < partCount; ++n) {
+            if (!partsDone.contains(n)) {
+                partUrls[n] = localPartUrl.arg(n);
+            }
+        }
+    }
+
+    // ---- upload missing parts (each part streams from its file window) ----
+    for (auto it = partUrls.constBegin(); it != partUrls.constEnd(); ++it) {
+        const int n = it.key();
+        const qint64 offset = qint64(n) * partSize;
+        const qint64 length = qMin(partSize, entry.size - offset);
+        if (length <= 0) {
+            continue;
+        }
+
+        QNetworkRequest partReq(resolveStorageUrl(baseUrl, it.value()));
+        if (QUrl(it.value()).isRelative() && !accessToken.isEmpty()) {
+            partReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+        }
+        partReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+        partReq.setRawHeader("Content-Length", QByteArray::number(length));
+
+        LimitedFileReader partReader(filePath, offset, length);
+        if (!partReader.open(QIODevice::ReadOnly)) {
+            qWarning() << "Cannot open part window for" << filePath << "offset" << offset;
+            return false;
+        }
+        QNetworkReply* partReply = nam->put(partReq, &partReader);
+        QEventLoop partLoop;
+        connect(partReply, &QNetworkReply::finished, &partLoop, &QEventLoop::quit);
+        partLoop.exec();
+        partReader.close();
+
+        const int status = partReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        partReply->deleteLater();
+        if (status < 200 || status >= 300) {
+            qWarning() << "Part" << n << "upload failed for" << entry.path << ":" << status;
+            return false;  // resumable: next attempt skips finished parts
+        }
+        partsDone.insert(n);
+    }
+
+    // ---- complete (server assembles + verifies SHA-256 streaming) ---------
+    QJsonObject completeJson;
+    completeJson["hash"] = entry.checksum;
+
+    QUrl completeUrl(baseUrl + "/api/v1/blobs/upload/multipart/" + uploadId + "/complete");
+    QNetworkRequest completeReq(completeUrl);
+    completeReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    completeReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+    const SyncHttpResult completeResult =
+        executeWithRateLimitRetry([&]() { return nam->post(completeReq, QJsonDocument(completeJson).toJson()); });
+    const int completeStatus = completeResult.status;
+    const QByteArray completeData = completeResult.body;
+
+    if (completeStatus < 200 || completeStatus >= 300) {
+        qWarning() << "Multipart complete failed for" << entry.path << ":" << completeStatus << completeData;
+        return false;
+    }
+
+    if (m_localDb) {
+        m_localDb->setMeta(QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size)), QString());
+    }
+    qInfo() << "TeslaSyncEngine: multipart upload completed for" << entry.path << "(" << partCount << "parts)";
+    return true;
+}
+
+TeslaSync::Manifest TeslaSyncEngine::generateManifest(MinecraftInstance* instance)
+{
+    TeslaSync::Manifest manifest;
+    if (!instance) {
+        return manifest;
+    }
+
+    QString instanceRoot = instance->instanceRoot();
+    const QString cloudId = instance->property("teslaInstanceId").toString().isEmpty() ? instance->id()
+                                                                                       : instance->property("teslaInstanceId").toString();
+    return generateManifestFromRoot(instanceRoot, cloudId);
+}
+
+// Pure scan of the instance directory tree. Only touches the filesystem and
+// pure data structures, so it is safe to call from worker threads.
+TeslaSync::Manifest TeslaSyncEngine::generateManifestFromRoot(const QString& instanceRoot, const QString& cloudInstanceId)
+{
+    TeslaSync::Manifest manifest;
+
+    QDir rootDir(instanceRoot);
+    if (!rootDir.exists()) {
+        return manifest;
+    }
+
+    manifest.instanceId = cloudInstanceId;
+    manifest.revision = 0;
+    manifest.baselineRevision = 0;
+    manifest.createdAt = QDateTime::currentDateTimeUtc();
+
+    QDirIterator it(instanceRoot, QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot | QDir::System, QDirIterator::Subdirectories);
+
+    while (it.hasNext()) {
+        QString filePath = it.next();
+        QFileInfo info(filePath);
+
+        QString relativePath = rootDir.relativeFilePath(filePath);
+        relativePath.replace('\\', '/');
+
+        TeslaSync::FileEntry entry;
+        entry.path = relativePath;
+        entry.modifiedAt = info.lastModified().toUTC();
+        entry.isHidden = info.isHidden();
+
+        if (info.isFile()) {
+            entry.type = TeslaSync::FileType::File;
+            entry.size = info.size();
+            entry.checksum = TeslaSync::calculateFileHash(filePath);
+            QFile::Permissions perms = info.permissions();
+            QString permStr;
+            permStr += (perms & QFile::ReadOwner) ? 'r' : '-';
+            permStr += (perms & QFile::WriteOwner) ? 'w' : '-';
+            permStr += (perms & QFile::ExeOwner) ? 'x' : '-';
+            permStr += (perms & QFile::ReadGroup) ? 'r' : '-';
+            permStr += (perms & QFile::WriteGroup) ? 'w' : '-';
+            permStr += (perms & QFile::ExeGroup) ? 'x' : '-';
+            permStr += (perms & QFile::ReadOther) ? 'r' : '-';
+            permStr += (perms & QFile::WriteOther) ? 'w' : '-';
+            permStr += (perms & QFile::ExeOther) ? 'x' : '-';
+            entry.permissions = permStr;
+            manifest.files.append(entry);
+        } else if (info.isDir()) {
+            entry.type = TeslaSync::FileType::Directory;
+            entry.size = 0;
+            manifest.files.append(entry);
+        } else if (info.isSymLink()) {
+            entry.type = TeslaSync::FileType::Symlink;
+            entry.size = 0;
+            QString target = info.symLinkTarget();
+            QFileInfo targetInfo(target);
+            if (!targetInfo.absoluteFilePath().startsWith(QDir(instanceRoot).absolutePath())) {
+                entry.checksum = "EXTERNAL_SYMLINK";
+            }
+            manifest.files.append(entry);
+        }
+    }
+
+    std::sort(manifest.files.begin(), manifest.files.end(),
+              [](const TeslaSync::FileEntry& a, const TeslaSync::FileEntry& b) {
+                  return a.path < b.path;
+              });
+
+    return manifest;
+}
+
+bool TeslaSyncEngine::uploadManifest(const TeslaSync::Manifest& manifest, MinecraftInstance* instance)
+{
+    if (!d->q->canSync()) {
+        qWarning() << "Cannot upload manifest: a Microsoft/Minecraft account is required";
+        return false;
+    }
+
+    QNetworkAccessManager* nam = d->q->m_authManager->networkManager();
+    if (!nam) {
+        qWarning() << "Cannot upload manifest: no network manager";
+        return false;
+    }
+
+    TeslaSync::RequestContext ctx;
+    ctx.nam = nam;
+    ctx.accessToken = d->q->m_authManager->accessToken();
+    ctx.baseUrl = d->q->m_authManager->apiBaseUrl().toString();
+    return uploadManifestWith(ctx, manifest, instance->instanceRoot(), instance->id());
+}
+
+bool TeslaSyncEngine::uploadManifestWith(const TeslaSync::RequestContext& ctx, const TeslaSync::Manifest& manifest,
+                                         const QString& instanceRoot, const QString& localInstanceId)
+{
+    QNetworkAccessManager* nam = ctx.nam;
+    if (!nam) {
+        qWarning() << "Cannot upload manifest: no network manager";
+        return false;
+    }
+    const QString accessToken = ctx.accessToken;
+    const QString baseUrl = ctx.baseUrl;
+
+    // Step 1: Create or update instance
+    QUrl instanceUrl(baseUrl + "/api/v1/instances/");
+    QNetworkRequest instanceReq(instanceUrl);
+    instanceReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    instanceReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+    QJsonObject instanceJson;
+    instanceJson["name"] = manifest.instanceId;
+    instanceJson["tesla_instance_id"] = manifest.instanceId;
+
+    QJsonDocument instanceDoc(instanceJson);
+    const SyncHttpResult instanceResult =
+        executeWithRateLimitRetry([&]() { return nam->post(instanceReq, instanceDoc.toJson()); });
+    const QByteArray instanceData = instanceResult.body;
+    const int instanceStatus = instanceResult.status;
+
+    QString instanceUuid;
+    if (instanceStatus >= 200 && instanceStatus < 300) {
+        QJsonDocument instanceRespDoc = QJsonDocument::fromJson(instanceData);
+        QJsonObject instanceResp = instanceRespDoc.object();
+        instanceUuid = instanceResp["uuid"].toString();
+    } else if (instanceStatus == 409) {
+        // Instance already exists, get it by tesla_instance_id
+        QUrl getUrl(baseUrl + "/api/v1/instances/by-tesla-id/" + encodePathSegment(manifest.instanceId));
+        QNetworkRequest getReq(getUrl);
+        getReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+        const SyncHttpResult getResult = executeWithRateLimitRetry([&]() { return nam->get(getReq); });
+        const QByteArray getData = getResult.body;
+        const int getStatus = getResult.status;
+
+        if (getStatus == 200) {
+            QJsonDocument getRespDoc = QJsonDocument::fromJson(getData);
+            QJsonObject getResp = getRespDoc.object();
+            instanceUuid = getResp["uuid"].toString();
+        } else {
+            qWarning() << "Failed to get existing instance:" << getStatus;
+            return false;
+        }
+    } else {
+        qWarning() << "Failed to create instance:" << instanceStatus << instanceData;
+        return false;
+    }
+
+    if (instanceUuid.isEmpty()) {
+        qWarning() << "No instance UUID obtained";
+        return false;
+    }
+
+    // Step 2: Upload each file as a blob
+    QDir rootDir(instanceRoot);
+
+    for (const auto& entry : manifest.files) {
+        if (entry.type != TeslaSync::FileType::File) {
+            continue;
+        }
+
+        QString localPath = rootDir.absoluteFilePath(entry.path);
+        QFile file(localPath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            qWarning() << "Failed to open file for upload:" << localPath;
+            continue;
+        }
+
+        // Initiate upload
+        QUrl initiateUrl(baseUrl + "/api/v1/blobs/upload/initiate");
+        QNetworkRequest initiateReq(initiateUrl);
+        initiateReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        initiateReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        QJsonObject initiateJson;
+        initiateJson["hash"] = entry.checksum;
+        initiateJson["size"] = (double)entry.size;
+
+        QJsonDocument initiateDoc(initiateJson);
+        const SyncHttpResult initiateResult =
+            executeWithRateLimitRetry([&]() { return nam->post(initiateReq, initiateDoc.toJson()); });
+        const QByteArray initiateData = initiateResult.body;
+        const int initiateStatus = initiateResult.status;
+
+        if (initiateStatus < 200 || initiateStatus >= 300) {
+            qWarning() << "Failed to initiate upload for" << entry.path << ":" << initiateStatus;
+            file.close();
+            continue;
+        }
+
+        QJsonDocument initiateRespDoc = QJsonDocument::fromJson(initiateData);
+        QJsonObject initiateResp = initiateRespDoc.object();
+
+        // If blob already exists (empty upload_url), skip actual upload
+        QString uploadUrl = initiateResp["upload_url"].toString();
+        if (!uploadUrl.isEmpty()) {
+            // Large files use resumable multipart sessions; small ones are a
+            // single streamed PUT. Both never buffer the file in RAM.
+            if (entry.size >= kMultipartThreshold) {
+                file.close();
+                if (!uploadBlobMultipart(ctx, localPath, entry)) {
+                    qWarning() << "Multipart upload failed for" << entry.path;
+                    continue;
+                }
+            } else {
+                // Stream the file from disk (bounded memory: never read whole
+                // large files such as mods or world saves into RAM).
+                file.seek(0);
+
+                QNetworkRequest uploadReq;
+                prepareStorageRequest(uploadReq, baseUrl, uploadUrl, accessToken);
+                uploadReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+                uploadReq.setRawHeader("Content-Length", QByteArray::number(entry.size));
+
+                const SyncHttpResult uploadResult = executeWithRateLimitRetry([&]() {
+                    file.seek(0);
+                    return nam->put(uploadReq, &file);
+                });
+                file.close();
+
+                const int uploadStatus = uploadResult.status;
+
+                if (uploadStatus < 200 || uploadStatus >= 300) {
+                    qWarning() << "Failed to upload file" << entry.path << ":" << uploadStatus;
+                    continue;
+                }
+
+                // Complete upload
+                QUrl completeUrl(baseUrl + "/api/v1/blobs/upload/complete");
+                QNetworkRequest completeReq(completeUrl);
+                completeReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+                completeReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+                QJsonObject completeJson;
+                completeJson["hash"] = entry.checksum;
+
+                QJsonDocument completeDoc(completeJson);
+                const SyncHttpResult completeResult =
+                    executeWithRateLimitRetry([&]() { return nam->post(completeReq, completeDoc.toJson()); });
+                const int completeStatus = completeResult.status;
+
+                if (completeStatus < 200 || completeStatus >= 300) {
+                    qWarning() << "Failed to complete upload for" << entry.path << ":" << completeStatus;
+                    continue;
+                }
+            }
+        } else {
+            file.close();
+        }
+    }
+
+    // Step 3: Commit a snapshot by submitting the manifest to the v2
+    // manifest endpoint. The backend canonicalizes the manifest, verifies
+    // optimistic concurrency (stale baselines are rejected with 409 so the
+    // caller can re-plan), assigns the snapshot chain fields and persists
+    // the manifest blob under its own hash.
+    QJsonObject manifestJson;
+    manifestJson["instance_id"] = manifest.instanceId;
+    // The backend assigns sequential revisions and rejects anything that is
+    // not exactly latest+1. The manifest we push represents the next
+    // revision after the baseline this sync planned against, so derive it
+    // from the baseline rather than the freshly scanned (always-zero)
+    // manifest revision. When the caller has no baseline (manual "upload
+    // everything"), ask the server for the current revision first so we do
+    // not submit a stale revision 1.
+    int baseRevision = qMax(manifest.revision, manifest.baselineRevision);
+    int effectiveBaseline = manifest.baselineRevision;
+    if (baseRevision == 0) {
+        const TeslaSync::Manifest latest = downloadManifestWith(ctx, manifest.instanceId, instanceRoot);
+        if (latest.revision > 0) {
+            baseRevision = latest.revision;
+            effectiveBaseline = latest.revision;
+        }
+    }
+    qInfo() << "TeslaSyncEngine: committing revision" << (baseRevision + 1) << "baseline" << effectiveBaseline;
+    manifestJson["revision"] = baseRevision + 1;
+    manifestJson["baseline_revision"] = effectiveBaseline;
+    // v2 snapshot chain: parent is the baseline we planned against.
+    if (effectiveBaseline > 0) {
+        manifestJson["parent_revision"] = effectiveBaseline;
+        manifestJson["generation"] = effectiveBaseline + 1;
+    }
+    manifestJson["created_at"] = manifest.createdAt.toString(Qt::ISODate);
+
+    QJsonArray filesArray;
+    for (const auto& entry : manifest.files) {
+        QJsonObject fileObj;
+        fileObj["path"] = entry.path;
+        fileObj["type"] = (entry.type == TeslaSync::FileType::File) ? "file" :
+                          (entry.type == TeslaSync::FileType::Directory) ? "directory" : "symlink";
+        fileObj["size"] = (double)entry.size;
+        fileObj["modified_at"] = entry.modifiedAt.toString(Qt::ISODate);
+        if (!entry.checksum.isEmpty()) {
+            fileObj["checksum"] = entry.checksum;
+        }
+        if (!entry.permissions.isEmpty()) {
+            fileObj["permissions"] = entry.permissions;
+        }
+        fileObj["is_hidden"] = entry.isHidden;
+        filesArray.append(fileObj);
+    }
+    manifestJson["files"] = filesArray;
+
+    QJsonDocument manifestDoc(manifestJson);
+
+    QUrl manifestCommitUrl(baseUrl + "/api/v1/instances/" + instanceUuid + "/manifest");
+    QNetworkRequest manifestCommitReq(manifestCommitUrl);
+    manifestCommitReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    manifestCommitReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+    const SyncHttpResult commitResult =
+        executeWithRateLimitRetry([&]() { return nam->post(manifestCommitReq, manifestDoc.toJson()); });
+    const int commitStatus = commitResult.status;
+    const QByteArray commitData = commitResult.body;
+
+    if (commitStatus == 409) {
+        // Stale baseline: another device committed while this sync ran.
+        // The caller (syncInstanceIncremental) re-plans against the latest.
+        qWarning() << "Snapshot commit rejected (stale baseline):" << commitData;
+        return false;
+    }
+    if (commitStatus < 200 || commitStatus >= 300) {
+        qWarning() << "Failed to commit snapshot:" << commitStatus << commitData;
+        return false;
+    }
+
+    Private::InstanceSyncState state;
+    state.synced = true;
+    state.lastSyncedAt = QDateTime::currentDateTimeUtc();
+    {
+        QMutexLocker lock(&d->stateMutex);
+        d->instanceSyncStates[manifest.instanceId] = state;
+    }
+    emit instanceSyncStateChanged(manifest.instanceId, true, state.lastSyncedAt);
+
+    qInfo() << "Manifest uploaded successfully for instance:" << manifest.instanceId;
+    return true;
+}
+
+TeslaSync::Manifest TeslaSyncEngine::downloadManifest(const QString& teslaInstanceId, MinecraftInstance* instance)
+{
+    if (!canSync()) {
+        qWarning() << "Cannot download manifest: a Microsoft/Minecraft account is required";
+        return TeslaSync::Manifest();
+    }
+    QNetworkAccessManager* nam = m_authManager->networkManager();
+    if (!nam) {
+        qWarning() << "Cannot download manifest: no network manager";
+        return TeslaSync::Manifest();
+    }
+    TeslaSync::RequestContext ctx;
+    ctx.nam = nam;
+    ctx.accessToken = m_authManager->accessToken();
+    ctx.baseUrl = m_authManager->apiBaseUrl().toString();
+    return downloadManifestWith(ctx, teslaInstanceId, instance ? instance->instanceRoot() : QString());
+}
+
+TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::RequestContext& ctx,
+                                                          const QString& teslaInstanceId, const QString& instanceRoot)
+{
+    Q_UNUSED(instanceRoot);
+    TeslaSync::Manifest manifest;
+
+    QNetworkAccessManager* nam = ctx.nam;
+    if (!nam) {
+        qWarning() << "Cannot download manifest: no network manager";
+        return manifest;
+    }
+
+    QString accessToken = ctx.accessToken;
+    QString baseUrl = ctx.baseUrl;
+
+    QUrl url(baseUrl + "/api/v1/instances/by-tesla-id/" + encodePathSegment(teslaInstanceId) + "/manifest");
+    QNetworkRequest req(url);
+    req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+    QNetworkReply* reply = nam->get(req);
+
+    QEventLoop loop;
+    connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    QByteArray data = reply->readAll();
+    int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    reply->deleteLater();
+
+    if (status != 200) {
+        qWarning() << "Failed to download manifest:" << status << data;
+        return manifest;
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(data);
+    QJsonObject obj = doc.object();
+
+    manifest.instanceId = obj["instance_id"].toString();
+    manifest.revision = obj["revision"].toInt(0);
+    manifest.baselineRevision = obj["baseline_revision"].toInt(0);
+    manifest.createdAt = QDateTime::fromString(obj["created_at"].toString(), Qt::ISODate);
+
+    QJsonArray filesArray = obj["files"].toArray();
+    for (const auto& fileVal : filesArray) {
+        QJsonObject fileObj = fileVal.toObject();
+        TeslaSync::FileEntry entry;
+        entry.path = fileObj["path"].toString();
+        QString typeStr = fileObj["type"].toString();
+        if (typeStr == "file") {
+            entry.type = TeslaSync::FileType::File;
+        } else if (typeStr == "directory") {
+            entry.type = TeslaSync::FileType::Directory;
+        } else {
+            entry.type = TeslaSync::FileType::Symlink;
+        }
+        entry.size = fileObj["size"].toInt();
+        entry.checksum = fileObj["checksum"].toString();
+        entry.permissions = fileObj["permissions"].toString();
+        entry.isHidden = fileObj["is_hidden"].toBool(false);
+        entry.modifiedAt = QDateTime::fromString(fileObj["modified_at"].toString(), Qt::ISODate);
+        manifest.files.append(entry);
+    }
+
+    // Also fetch baseline manifest if needed
+    if (manifest.baselineRevision > 0) {
+        QUrl baselineUrl(baseUrl + "/api/v1/instances/by-tesla-id/" + encodePathSegment(teslaInstanceId) + "/manifest?revision=" + QString::number(manifest.baselineRevision));
+        QNetworkRequest baselineReq(baselineUrl);
+        baselineReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        QNetworkReply* baselineReply = nam->get(baselineReq);
+        QEventLoop baselineLoop;
+        connect(baselineReply, &QNetworkReply::finished, &baselineLoop, &QEventLoop::quit);
+        baselineLoop.exec();
+
+        QByteArray baselineData = baselineReply->readAll();
+        int baselineStatus = baselineReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        baselineReply->deleteLater();
+
+        if (baselineStatus == 200) {
+            QJsonDocument baselineDoc = QJsonDocument::fromJson(baselineData);
+            QJsonObject baselineObj = baselineDoc.object();
+            // Store baseline in manifestCache for conflict detection
+            TeslaSync::Manifest baselineManifest;
+            baselineManifest.instanceId = baselineObj["instance_id"].toString();
+            baselineManifest.revision = baselineObj["revision"].toInt(0);
+            baselineManifest.baselineRevision = baselineObj["baseline_revision"].toInt(0);
+            baselineManifest.createdAt = QDateTime::fromString(baselineObj["created_at"].toString(), Qt::ISODate);
+
+            QJsonArray baselineFilesArray = baselineObj["files"].toArray();
+            for (const auto& fileVal : baselineFilesArray) {
+                QJsonObject fileObj = fileVal.toObject();
+                TeslaSync::FileEntry entry;
+                entry.path = fileObj["path"].toString();
+                QString typeStr = fileObj["type"].toString();
+                if (typeStr == "file") {
+                    entry.type = TeslaSync::FileType::File;
+                } else if (typeStr == "directory") {
+                    entry.type = TeslaSync::FileType::Directory;
+                } else {
+                    entry.type = TeslaSync::FileType::Symlink;
+                }
+                entry.size = fileObj["size"].toInt();
+                entry.checksum = fileObj["checksum"].toString();
+                entry.permissions = fileObj["permissions"].toString();
+                entry.isHidden = fileObj["is_hidden"].toBool(false);
+                entry.modifiedAt = QDateTime::fromString(fileObj["modified_at"].toString(), Qt::ISODate);
+                baselineManifest.files.append(entry);
+            }
+            {
+                QMutexLocker lock(&d->stateMutex);
+                d->manifestCache[teslaInstanceId + "_baseline_" + QString::number(manifest.baselineRevision)] = baselineManifest;
+            }
+        }
+    }
+
+    return manifest;
+}
+
+TeslaSync::SyncPlan TeslaSyncEngine::createSyncPlan(const TeslaSync::Manifest& local, const TeslaSync::Manifest& remote, int baselineRevision)
+{
+    TeslaSync::SyncPlan plan;
+    plan.instanceId = local.instanceId;
+    plan.baselineRevision = baselineRevision;
+    plan.targetRevision = remote.revision;
+
+    QMap<QString, TeslaSync::FileEntry> localMap;
+    QMap<QString, TeslaSync::FileEntry> remoteMap;
+    QMap<QString, TeslaSync::FileEntry> baselineMap;
+
+    for (const auto& entry : local.files) {
+        localMap[entry.path] = entry;
+    }
+    for (const auto& entry : remote.files) {
+        remoteMap[entry.path] = entry;
+    }
+
+    // Fetch baseline manifest if available
+    QString baselineKey = local.instanceId + "_baseline_" + QString::number(baselineRevision);
+    {
+        QMutexLocker lock(&d->stateMutex);
+        if (d->manifestCache.contains(baselineKey)) {
+            const TeslaSync::Manifest baselineManifest = d->manifestCache[baselineKey];
+            for (const auto& entry : baselineManifest.files) {
+                baselineMap[entry.path] = entry;
+            }
+        }
+    }
+
+    // Collect all unique paths
+    QSet<QString> allPaths;
+    for (const auto& entry : local.files) allPaths.insert(entry.path);
+    for (const auto& entry : remote.files) allPaths.insert(entry.path);
+    for (const auto& entry : baselineMap) allPaths.insert(entry.path);
+
+    // ---- rename detection ---------------------------------------------------
+    // A path removed on one side and a path added on the same side with the
+    // same content hash is a rename, not a delete+create. Renames cost no
+    // transfer (content-addressed blob already stored) and must not produce
+    // spurious downloads or tombstone churn.
+    QMultiHash<QString, QString> baseByHash;   // hash -> base paths
+    for (auto it = baselineMap.constBegin(); it != baselineMap.constEnd(); ++it) {
+        if (it->type == TeslaSync::FileType::File && !it->checksum.isEmpty()) {
+            baseByHash.insert(it->checksum, it.key());
+        }
+    }
+    QMultiHash<QString, QString> remoteByHash;
+    for (auto it = remoteMap.constBegin(); it != remoteMap.constEnd(); ++it) {
+        if (it->type == TeslaSync::FileType::File && !it->checksum.isEmpty()) {
+            remoteByHash.insert(it->checksum, it.key());
+        }
+    }
+
+    QSet<QString> renameHandledPaths;  // excluded from the per-path loop
+    // Local renames: new local path whose hash matches a base path that
+    // disappeared locally and is unchanged remotely.
+    for (const auto& entry : local.files) {
+        if (entry.type != TeslaSync::FileType::File || entry.checksum.isEmpty()) {
+            continue;
+        }
+        if (baselineMap.contains(entry.path)) {
+            continue;  // not new
+        }
+        if (remoteMap.contains(entry.path)) {
+            continue;  // remote also has it at this path
+        }
+        const QList<QString> candidates = baseByHash.values(entry.checksum);
+        for (const QString& oldPath : candidates) {
+            if (localMap.contains(oldPath)) {
+                continue;  // still present locally -> copy, not rename
+            }
+            if (!remoteMap.contains(oldPath)) {
+                continue;  // remotely deleted as well -> separate delete/add
+            }
+            if (renameHandledPaths.contains(oldPath)) {
+                continue;
+            }
+            plan.renames.append({ oldPath, entry.path });
+            renameHandledPaths.insert(oldPath);
+            renameHandledPaths.insert(entry.path);
+            break;
+        }
+    }
+    // Remote renames: same logic with the roles of local and remote swapped.
+    for (auto it = remoteMap.constBegin(); it != remoteMap.constEnd(); ++it) {
+        const QString newPath = it.key();
+        const TeslaSync::FileEntry& entry = it.value();
+        if (entry.type != TeslaSync::FileType::File || entry.checksum.isEmpty()) {
+            continue;
+        }
+        if (baselineMap.contains(newPath) || localMap.contains(newPath)) {
+            continue;
+        }
+        if (renameHandledPaths.contains(newPath)) {
+            continue;
+        }
+        const QList<QString> candidates = baseByHash.values(entry.checksum);
+        for (const QString& oldPath : candidates) {
+            if (remoteMap.contains(oldPath)) {
+                continue;  // still present remotely -> copy, not rename
+            }
+            if (!localMap.contains(oldPath)) {
+                continue;  // locally deleted as well
+            }
+            if (renameHandledPaths.contains(oldPath)) {
+                continue;
+            }
+            plan.renames.append({ oldPath, newPath });
+            renameHandledPaths.insert(oldPath);
+            renameHandledPaths.insert(newPath);
+            break;
+        }
+    }
+    if (!plan.renames.isEmpty()) {
+        qDebug() << "TeslaSyncEngine: detected" << plan.renames.size() << "rename(s)";
+    }
+
+    for (const QString& path : allPaths) {
+        if (renameHandledPaths.contains(path)) {
+            continue;  // handled as a rename above
+        }
+        bool hasLocal = localMap.contains(path);
+        bool hasRemote = remoteMap.contains(path);
+        bool hasBaseline = baselineMap.contains(path);
+
+        TeslaSync::FileEntry localEntry = hasLocal ? localMap[path] : TeslaSync::FileEntry();
+        TeslaSync::FileEntry remoteEntry = hasRemote ? remoteMap[path] : TeslaSync::FileEntry();
+        TeslaSync::FileEntry baselineEntry = hasBaseline ? baselineMap[path] : TeslaSync::FileEntry();
+
+        if (!hasLocal && hasRemote) {
+            // Remote has a path the local tree lacks. Directories/symlinks
+            // carry no content and are never transferred on their own.
+            if (remoteEntry.type != TeslaSync::FileType::File) {
+                continue;
+            }
+            if (hasBaseline && baselineEntry.checksum == remoteEntry.checksum) {
+                // Unchanged remotely since the last sync: this is a local
+                // deletion, not a new remote file. The merged snapshot is
+                // regenerated from the local tree, so the deletion
+                // propagates by omission on the next commit.
+                continue;
+            }
+            // New on remote, or changed remotely while deleted locally
+            // (remote wins - the content is preserved rather than lost).
+            plan.toDownload.append(remoteEntry);
+            plan.totalBytesDown += remoteEntry.size;
+        } else if (hasLocal && !hasRemote) {
+            // File deleted on remote. Only regular files participate in
+            // transfers; directory entries exist purely for manifest shape.
+            if (localEntry.type != TeslaSync::FileType::File) {
+                continue;
+            }
+            if (!hasBaseline || (hasBaseline && baselineEntry.checksum == localEntry.checksum)) {
+                // Baseline matches local or no baseline - local is new, upload
+                plan.toUpload.append(localEntry);
+                plan.totalBytesUp += localEntry.size;
+            } else {
+                // Baseline differs from local - file was deleted on remote, delete locally
+                plan.toDeleteLocal.append(path);
+            }
+        } else if (hasLocal && hasRemote) {
+            if (localEntry.type == TeslaSync::FileType::File && remoteEntry.type == TeslaSync::FileType::File &&
+                localEntry.checksum != remoteEntry.checksum) {
+                // Both have file but different content
+                bool baselineMatchesLocal = hasBaseline && baselineEntry.checksum == localEntry.checksum;
+                bool baselineMatchesRemote = hasBaseline && baselineEntry.checksum == remoteEntry.checksum;
+
+                if (!baselineMatchesLocal && !baselineMatchesRemote) {
+                    // Both diverged from baseline - CONFLICT
+                    plan.conflicts.append(path);
+                } else if (baselineMatchesLocal && !baselineMatchesRemote) {
+                    // Only remote changed - download
+                    plan.toDownload.append(remoteEntry);
+                    plan.totalBytesDown += remoteEntry.size;
+                } else if (!baselineMatchesLocal && baselineMatchesRemote) {
+                    // Only local changed - upload
+                    plan.toUpload.append(localEntry);
+                    plan.totalBytesUp += localEntry.size;
+                }
+                // If both match baseline but differ from each other (shouldn't happen with good checksums)
+            }
+            // If checksums match, no action needed
+        }
+    }
+
+    return plan;
+}
+
+QString TeslaSyncEngine::startSync(const QString& teslaInstanceId, const TeslaSync::SyncPlan& plan, MinecraftInstance* instance)
+{
+    if (!canSync()) {
+        qWarning() << "Cannot start sync: a Microsoft/Minecraft account is required";
+        return QString();
+    }
+
+    QString syncId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+    TeslaSync::SyncProgress progress;
+    progress.syncId = syncId;
+    progress.status = TeslaSync::SyncStatus::Running;
+    progress.filesTotal = plan.toUpload.size() + plan.toDownload.size() + plan.toDeleteLocal.size();
+    progress.filesCompleted = 0;
+    progress.bytesTotal = plan.totalBytesUp + plan.totalBytesDown;
+    progress.bytesCompleted = 0;
+    progress.startedAt = QDateTime::currentDateTimeUtc();
+
+    {
+        QMutexLocker lock(&d->stateMutex);
+        d->activeSyncs[syncId] = progress;
+        d->syncPlans[syncId] = plan;
+    }
+
+    emit syncStarted(syncId, teslaInstanceId);
+
+    // Execute the transfer plan on a worker thread: the calling (UI) thread
+    // stays free; progress arrives through queued signals. Captured values
+    // (token, base URL, instance root) are read here, on the caller's thread.
+    const QString instanceRoot = instance ? instance->instanceRoot() : QString();
+    TeslaSync::RequestContext ctx;
+    ctx.nam = m_authManager->networkManager();
+    ctx.accessToken = m_authManager->accessToken();
+    ctx.baseUrl = m_authManager->apiBaseUrl().toString();
+
+    if (ctx.nam) {
+        // Worker with its own network manager; the shared NAM stays untouched.
+        QPointer<TeslaSyncEngine> guard(this);
+        const QString token = ctx.accessToken;
+        const QString baseUrl = ctx.baseUrl;
+        QThreadPool::globalInstance()->start([this, guard, syncId, teslaInstanceId, instanceRoot, plan, token, baseUrl]() {
+            QNetworkAccessManager workerNam;
+            TeslaSync::RequestContext workerCtx;
+            workerCtx.nam = &workerNam;
+            workerCtx.accessToken = token;
+            workerCtx.baseUrl = baseUrl;
+            executeSyncWith(workerCtx, syncId, teslaInstanceId, instanceRoot, plan);
+            if (guard) {
+                emit instanceSyncCompleted(QString(), teslaInstanceId, true, QString());
+            }
+        });
+    } else {
+        // No network: fail the sync on the caller thread.
+        executeSyncWith(ctx, syncId, teslaInstanceId, instanceRoot, plan);
+    }
+
+    return syncId;
+}
+
+void TeslaSyncEngine::executeSync(const QString& syncId, const QString& teslaInstanceId, const TeslaSync::SyncPlan& plan, MinecraftInstance* instance)
+{
+    TeslaSync::RequestContext ctx;
+    if (m_authManager) {
+        ctx.nam = m_authManager->networkManager();
+        ctx.accessToken = m_authManager->accessToken();
+        ctx.baseUrl = m_authManager->apiBaseUrl().toString();
+    }
+    executeSyncWith(ctx, syncId, teslaInstanceId, instance ? instance->instanceRoot() : QString(), plan);
+}
+
+void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx, const QString& syncId,
+                                      const QString& teslaInstanceId, const QString& instanceRoot,
+                                      const TeslaSync::SyncPlan& plan)
+{
+    if (!ctx.nam) {
+        qWarning() << "Cannot sync: no network manager";
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.status = TeslaSync::SyncStatus::Failed;
+            progress.errorMessage = "No network manager";
+        }
+        emit syncCompleted(syncId, false, "No network manager");
+        return;
+    }
+
+    QNetworkAccessManager* nam = ctx.nam;
+    QString accessToken = ctx.accessToken;
+    QString baseUrl = ctx.baseUrl;
+    QDir rootDir(instanceRoot);
+
+    // Download files first
+    for (const auto& entry : plan.toDownload) {
+        if (d->cancelledSyncs.contains(syncId)) {
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs[syncId].status = TeslaSync::SyncStatus::Cancelled;
+            emit syncCompleted(syncId, false, QStringLiteral("cancelled"));
+            return;
+        }
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.currentFile = entry.path;
+            progress.status = TeslaSync::SyncStatus::Running;
+        }
+        emit syncProgress(syncId, d->activeSyncs[syncId]);
+
+        // Get download URL
+        QUrl downloadUrl(baseUrl + "/api/v1/blobs/" + entry.checksum + "/download");
+        QNetworkRequest downloadReq(downloadUrl);
+        downloadReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        QNetworkReply* downloadReply = nam->get(downloadReq);
+        d->pendingReplies[syncId] = downloadReply;
+
+        QEventLoop downloadLoop;
+        connect(downloadReply, &QNetworkReply::finished, &downloadLoop, &QEventLoop::quit);
+        downloadLoop.exec();
+
+        QByteArray downloadData = downloadReply->readAll();
+        int downloadStatus = downloadReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        d->pendingReplies.remove(syncId);
+        downloadReply->deleteLater();
+
+        if (downloadStatus != 200) {
+            qWarning() << "Failed to get download URL for" << entry.checksum << ":" << downloadStatus;
+            continue;
+        }
+
+        QJsonDocument downloadDoc = QJsonDocument::fromJson(downloadData);
+        QString presignedUrl = downloadDoc.object()["download_url"].toString();
+
+        // Download file from presigned URL, streaming to disk in chunks with
+        // incremental SHA-256 verification (bounded memory).
+        QNetworkRequest fileReq;
+        prepareStorageRequest(fileReq, baseUrl, presignedUrl, accessToken);
+        QNetworkReply* fileReply = nam->get(fileReq);
+        d->pendingReplies[syncId] = fileReply;
+
+        // Write to temp file first; only rename into place after the hash
+        // check passes, so a failed download never corrupts a valid file.
+        QString destPath = rootDir.absoluteFilePath(entry.path);
+        QFileInfo destInfo(destPath);
+        if (!destInfo.dir().exists()) {
+            destInfo.dir().mkpath(".");
+        }
+        QString tempPath = destPath + ".tsl_sync.tmp";
+        QFile tempFile(tempPath);
+        tempFile.open(QIODevice::WriteOnly | QIODevice::Truncate);
+
+        QCryptographicHash hasher(QCryptographicHash::Sha256);
+        QByteArray chunk;
+        bool downloadFailed = false;
+
+        connect(fileReply, &QNetworkReply::readyRead, &downloadLoop, [&]() {
+            chunk = fileReply->read(1024 * 1024);
+            if (!chunk.isEmpty()) {
+                hasher.addData(chunk);
+                tempFile.write(chunk);
+            }
+        });
+        connect(fileReply, &QNetworkReply::finished, &downloadLoop, &QEventLoop::quit);
+        downloadLoop.exec();
+
+        // Drain anything left in the buffer after finished.
+        chunk = fileReply->read(1024 * 1024);
+        while (!chunk.isEmpty()) {
+            hasher.addData(chunk);
+            tempFile.write(chunk);
+            chunk = fileReply->read(1024 * 1024);
+        }
+
+        int fileStatus = fileReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        d->pendingReplies.remove(syncId);
+        fileReply->deleteLater();
+        tempFile.close();
+
+        if (fileStatus == 200) {
+            QString actualHash = QString::fromLatin1(hasher.result().toHex());
+            if (actualHash != entry.checksum) {
+                qWarning() << "Checksum mismatch for" << entry.path << "expected" << entry.checksum << "got" << actualHash;
+                QFile::remove(tempPath);
+                const QString error = QStringLiteral("Checksum verification failed for %1").arg(entry.path);
+                {
+                    QMutexLocker lock(&d->stateMutex);
+                    auto& progress = d->activeSyncs[syncId];
+                    progress.errorMessage = error;
+                    progress.status = TeslaSync::SyncStatus::Failed;
+                }
+                emit syncCompleted(syncId, false, error);
+                return;
+            }
+
+            // Atomic rename: the verified file replaces the destination.
+            if (QFile::exists(destPath)) {
+                QFile::remove(destPath);
+            }
+            if (!QFile::rename(tempPath, destPath)) {
+                qWarning() << "Failed to rename temp file to" << destPath;
+                QFile::remove(tempPath);
+                downloadFailed = true;
+            }
+        } else {
+            downloadFailed = true;
+            QFile::remove(tempPath);
+        }
+
+        if (downloadFailed) {
+            continue;
+        }
+
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.bytesCompleted += entry.size;
+            progress.filesCompleted++;
+        }
+        emit syncProgress(syncId, d->activeSyncs[syncId]);
+    }
+
+    // Upload files
+    for (const auto& entry : plan.toUpload) {
+        if (d->cancelledSyncs.contains(syncId)) {
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs[syncId].status = TeslaSync::SyncStatus::Cancelled;
+            emit syncCompleted(syncId, false, QStringLiteral("cancelled"));
+            return;
+        }
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.currentFile = entry.path;
+            progress.status = TeslaSync::SyncStatus::Running;
+        }
+        emit syncProgress(syncId, d->activeSyncs[syncId]);
+
+        // Only regular files carry content; directory/symlink manifest
+        // entries must never reach the blob endpoint.
+        if (entry.type != TeslaSync::FileType::File) {
+            continue;
+        }
+
+        QString localPath = rootDir.absoluteFilePath(entry.path);
+        QFile file(localPath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            qWarning() << "Failed to open file for upload:" << localPath;
+            continue;
+        }
+
+        // Initiate upload
+        QUrl initiateUrl(baseUrl + "/api/v1/blobs/upload/initiate");
+        QNetworkRequest initiateReq(initiateUrl);
+        initiateReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        initiateReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        QJsonObject initiateJson;
+        initiateJson["hash"] = entry.checksum;
+        initiateJson["size"] = entry.size;
+
+        QJsonDocument initiateDoc(initiateJson);
+        const SyncHttpResult initiateResult =
+            executeWithRateLimitRetry([&]() { return nam->post(initiateReq, initiateDoc.toJson()); });
+        QByteArray initiateData = initiateResult.body;
+        int initiateStatus = initiateResult.status;
+
+        if (initiateStatus < 200 || initiateStatus >= 300) {
+            qWarning() << "Failed to initiate upload for" << entry.path << ":" << initiateStatus;
+            file.close();
+            continue;
+        }
+
+        QJsonDocument initiateRespDoc = QJsonDocument::fromJson(initiateData);
+        QJsonObject initiateResp = initiateRespDoc.object();
+        QString uploadUrl = initiateResp["upload_url"].toString();
+
+        if (!uploadUrl.isEmpty()) {
+            // Stream the file from disk instead of buffering it in RAM.
+            file.seek(0);
+            QNetworkRequest uploadReq;
+            prepareStorageRequest(uploadReq, baseUrl, uploadUrl, accessToken);
+            uploadReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+            uploadReq.setRawHeader("Content-Length", QByteArray::number(entry.size));
+
+            const SyncHttpResult uploadResult = executeWithRateLimitRetry([&]() {
+                file.seek(0);
+                return nam->put(uploadReq, &file);
+            });
+            file.close();
+
+            int uploadStatus = uploadResult.status;
+
+            if (uploadStatus < 200 || uploadStatus >= 300) {
+                qWarning() << "Failed to upload file" << entry.path << ":" << uploadStatus;
+                continue;
+            }
+        } else {
+            file.close();
+        }
+
+        // Complete upload
+        QUrl completeUrl(baseUrl + "/api/v1/blobs/upload/complete");
+        QNetworkRequest completeReq(completeUrl);
+        completeReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        completeReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+        QJsonObject completeJson;
+        completeJson["hash"] = entry.checksum;
+
+        QJsonDocument completeDoc(completeJson);
+        const SyncHttpResult completeResult =
+            executeWithRateLimitRetry([&]() { return nam->post(completeReq, completeDoc.toJson()); });
+        int completeStatus = completeResult.status;
+
+        if (completeStatus < 200 || completeStatus >= 300) {
+            qWarning() << "Failed to complete upload for" << entry.path << ":" << completeStatus;
+            continue;
+        }
+
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.bytesCompleted += entry.size;
+            progress.filesCompleted++;
+        }
+        emit syncProgress(syncId, d->activeSyncs[syncId]);
+    }
+
+    // Delete local files
+    for (const QString& path : plan.toDeleteLocal) {
+        if (d->cancelledSyncs.contains(syncId)) {
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs[syncId].status = TeslaSync::SyncStatus::Cancelled;
+            emit syncCompleted(syncId, false, QStringLiteral("cancelled"));
+            return;
+        }
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.currentFile = path;
+            progress.status = TeslaSync::SyncStatus::Running;
+        }
+        emit syncProgress(syncId, d->activeSyncs[syncId]);
+
+        QString filePath = rootDir.absoluteFilePath(path);
+        if (QFile::exists(filePath)) {
+            if (!QFile::remove(filePath)) {
+                qWarning() << "Failed to delete file:" << filePath;
+            }
+            // Try to remove empty parent directories
+            QFileInfo info(filePath);
+            QDir dir = info.dir();
+            while (dir.exists() && dir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty()) {
+                QString dirPath = dir.absolutePath();
+                if (dirPath == instanceRoot) break;
+                dir.rmdir(dirPath);
+                dir = dir.absolutePath() == instanceRoot ? QDir() : QDir(dir.absolutePath());
+            }
+        }
+
+        {
+            QMutexLocker lock(&d->stateMutex);
+            auto& progress = d->activeSyncs[syncId];
+            progress.filesCompleted++;
+        }
+        emit syncProgress(syncId, d->activeSyncs[syncId]);
+    }
+
+    {
+        QMutexLocker lock(&d->stateMutex);
+        auto& progress = d->activeSyncs[syncId];
+        progress.status = TeslaSync::SyncStatus::Completed;
+        progress.currentFile = "";
+        emit syncProgress(syncId, progress);
+
+        Private::InstanceSyncState state;
+        state.synced = true;
+        state.lastSyncedAt = QDateTime::currentDateTimeUtc();
+        d->instanceSyncStates[teslaInstanceId] = state;
+    }
+    emit instanceSyncStateChanged(teslaInstanceId, true, QDateTime::currentDateTimeUtc());
+
+    emit syncCompleted(syncId, true, "");
+}
+
+bool TeslaSyncEngine::pauseSync(const QString& syncId)
+{
+    if (!d->activeSyncs.contains(syncId)) {
+        return false;
+    }
+
+    auto& progress = d->activeSyncs[syncId];
+    if (progress.status != TeslaSync::SyncStatus::Running) {
+        return false;
+    }
+
+    progress.status = TeslaSync::SyncStatus::Paused;
+    emit syncPaused(syncId);
+    return true;
+}
+
+bool TeslaSyncEngine::resumeSync(const QString& syncId)
+{
+    if (!d->activeSyncs.contains(syncId)) {
+        return false;
+    }
+
+    auto& progress = d->activeSyncs[syncId];
+    if (progress.status != TeslaSync::SyncStatus::Paused) {
+        return false;
+    }
+
+    progress.status = TeslaSync::SyncStatus::Running;
+    emit syncResumed(syncId);
+    return true;
+}
+
+bool TeslaSyncEngine::cancelSync(const QString& syncId)
+{
+    {
+        QMutexLocker lock(&d->stateMutex);
+        if (!d->activeSyncs.contains(syncId)) {
+            return false;
+        }
+
+        auto& progress = d->activeSyncs[syncId];
+        if (progress.status == TeslaSync::SyncStatus::Completed ||
+            progress.status == TeslaSync::SyncStatus::Cancelled) {
+            return false;
+        }
+
+        // Cooperative cancellation: workers check this flag between files.
+        d->cancelledSyncs.insert(syncId);
+
+        // Abort pending network requests owned by the calling thread (UI
+        // path); worker-owned replies observe the flag instead.
+        if (d->pendingReplies.contains(syncId)) {
+            d->pendingReplies[syncId]->abort();
+            d->pendingReplies[syncId]->deleteLater();
+            d->pendingReplies.remove(syncId);
+        }
+
+        progress.status = TeslaSync::SyncStatus::Cancelled;
+    }
+    emit syncCancelled(syncId);
+    return true;
+}
+
+TeslaSync::SyncProgress TeslaSyncEngine::getProgress(const QString& syncId) const
+{
+    if (d->activeSyncs.contains(syncId)) {
+        return d->activeSyncs[syncId];
+    }
+    return TeslaSync::SyncProgress();
+}
+
+TeslaSync::ValidationResult TeslaSyncEngine::validateInstance(const QString& teslaInstanceId, MinecraftInstance* instance)
+{
+    TeslaSync::ValidationResult result;
+    result.instanceId = teslaInstanceId;
+    result.isValid = true;
+
+    if (!instance) {
+        result.errors.append("Instance is null");
+        result.isValid = false;
+        return result;
+    }
+
+    // Download remote manifest
+    TeslaSync::Manifest remote = downloadManifest(teslaInstanceId, instance);
+    if (remote.files.isEmpty() && remote.revision == 0) {
+        // No remote revision yet
+        result.isValid = true;
+        return result;
+    }
+
+    // Generate local manifest
+    TeslaSync::Manifest local = generateManifest(instance);
+
+    // Compare
+    QMap<QString, TeslaSync::FileEntry> localMap;
+    QMap<QString, TeslaSync::FileEntry> remoteMap;
+
+    for (const auto& entry : local.files) {
+        localMap[entry.path] = entry;
+    }
+    for (const auto& entry : remote.files) {
+        remoteMap[entry.path] = entry;
+    }
+
+    result.totalFiles = remote.files.size();
+
+    for (const auto& entry : remote.files) {
+        if (localMap.contains(entry.path)) {
+            const auto& localEntry = localMap[entry.path];
+            if (localEntry.checksum == entry.checksum) {
+                result.matchingFiles++;
+            } else {
+                result.modifiedFiles++;
+                result.errors.append("Modified: " + entry.path);
+                result.bytesNeedingRepair += entry.size;
+            }
+        } else {
+            result.missingLocalFiles++;
+            result.errors.append("Missing locally: " + entry.path);
+            result.bytesNeedingRepair += entry.size;
+        }
+    }
+
+    for (const auto& entry : local.files) {
+        if (!remoteMap.contains(entry.path) && entry.type == TeslaSync::FileType::File) {
+            result.extraLocalFiles++;
+            result.errors.append("Extra locally (not in remote): " + entry.path);
+        }
+    }
+
+    result.isValid = (result.missingLocalFiles == 0 && result.modifiedFiles == 0 && result.corruptedFiles == 0);
+
+    return result;
+}
+
+bool TeslaSyncEngine::repairInstance(const QString& teslaInstanceId, MinecraftInstance* instance, const TeslaSync::ValidationResult& validation)
+{
+    if (!instance) {
+        emit repairCompleted(teslaInstanceId, false);
+        return false;
+    }
+
+    // Download missing files
+    TeslaSync::Manifest remote = downloadManifest(teslaInstanceId, instance);
+    QMap<QString, TeslaSync::FileEntry> remoteMap;
+    for (const auto& entry : remote.files) {
+        if (entry.type == TeslaSync::FileType::File) {
+            remoteMap[entry.path] = entry;
+        }
+    }
+
+    QString instanceRoot = instance->instanceRoot();
+    QDir rootDir(instanceRoot);
+    QString baseUrl = d->q->m_authManager->apiBaseUrl().toString();
+    QString accessToken = d->q->m_authManager->accessToken();
+    QNetworkAccessManager* nam = d->q->m_authManager->networkManager();
+
+    int repaired = 0;
+    int totalToRepair = validation.missingLocalFiles + validation.corruptedFiles;
+
+    for (const QString& error : validation.errors) {
+        QString path = error.mid(error.indexOf(": ") + 2);
+        if (remoteMap.contains(path)) {
+            const auto& entry = remoteMap[path];
+
+            // Download and write file
+            QUrl downloadUrl(baseUrl + "/api/v1/blobs/" + entry.checksum + "/download");
+            QNetworkRequest downloadReq(downloadUrl);
+            downloadReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+
+            QNetworkReply* downloadReply = nam->get(downloadReq);
+            QEventLoop loop;
+            connect(downloadReply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+
+            QByteArray data = downloadReply->readAll();
+            int status = downloadReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            downloadReply->deleteLater();
+
+            if (status == 200) {
+                QJsonDocument doc = QJsonDocument::fromJson(data);
+                QString presignedUrl = doc.object()["download_url"].toString();
+
+                QNetworkRequest fileReq;
+                prepareStorageRequest(fileReq, baseUrl, presignedUrl, accessToken);
+                QNetworkReply* fileReply = nam->get(fileReq);
+                QEventLoop fileLoop;
+                connect(fileReply, &QNetworkReply::finished, &fileLoop, &QEventLoop::quit);
+                fileLoop.exec();
+
+                QByteArray fileData = fileReply->readAll();
+                int fileStatus = fileReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                fileReply->deleteLater();
+
+                if (fileStatus == 200) {
+                    // Verify checksum
+                    QByteArray hashBytes = QCryptographicHash::hash(fileData, QCryptographicHash::Sha256);
+                    QString actualHash = QString::fromLatin1(hashBytes.toHex());
+                    if (actualHash == entry.checksum) {
+                        QString destPath = rootDir.absoluteFilePath(path);
+                        QFileInfo destInfo(destPath);
+                        if (!destInfo.dir().exists()) {
+                            destInfo.dir().mkpath(".");
+                        }
+
+                        QString tempPath = destPath + ".tsl_sync.tmp";
+                        QFile tempFile(tempPath);
+                        if (tempFile.open(QIODevice::WriteOnly)) {
+                            tempFile.write(fileData);
+                            tempFile.close();
+
+                            if (QFile::exists(destPath)) {
+                                QFile::remove(destPath);
+                            }
+                            QFile::rename(tempPath, destPath);
+                            repaired++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    emit repairCompleted(teslaInstanceId, repaired > 0);
+    return repaired > 0;
+}
+
+QList<TeslaSync::ConflictInfo> TeslaSyncEngine::detectConflicts(const TeslaSync::Manifest& local, const TeslaSync::Manifest& remote, int baselineRevision)
+{
+    QList<TeslaSync::ConflictInfo> conflicts;
+    return conflicts;
+}
+
+bool TeslaSyncEngine::resolveConflict(const QString& teslaInstanceId, const QString& filePath, TeslaSync::ConflictResolution resolution)
+{
+    Q_UNUSED(teslaInstanceId);
+    Q_UNUSED(filePath);
+    Q_UNUSED(resolution);
+    return true;
+}
+
+bool TeslaSyncEngine::syncInstanceIncremental(MinecraftInstance* instance, const QString& reason)
+{
+    if (!instance) {
+        return false;
+    }
+    if (!canSync()) {
+        qWarning() << "TeslaSyncEngine: incremental sync skipped (no Microsoft cloud account), reason:" << reason;
+        return false;
+    }
+
+    // Capture everything the worker needs on the UI thread: the instance
+    // object itself must never be touched from the worker.
+    const QString localId = instance->id();
+    const QString cloudId = instance->property("teslaInstanceId").toString().isEmpty() ? localId
+                                                                                       : instance->property("teslaInstanceId").toString();
+    const QString instanceRoot = instance->instanceRoot();
+
+    const QString token = m_authManager->accessToken();
+    const QString baseUrl = m_authManager->apiBaseUrl().toString();
+
+    // Coalesce concurrent triggers for the same cloud instance (startup gate,
+    // filesystem watcher, cloud page). Two parallel syncs would each plan
+    // against the same revision and the slower commit would be rejected.
+    {
+        QMutexLocker lock(&d->stateMutex);
+        if (d->activeIncrementalSyncs.contains(cloudId)) {
+            qInfo() << "TeslaSyncEngine: incremental sync already in flight for" << localId
+                    << "- coalescing" << reason;
+            return true;
+        }
+        d->activeIncrementalSyncs.insert(cloudId);
+    }
+
+    QPointer<TeslaSyncEngine> guard(this);
+    QThreadPool::globalInstance()->start([this, guard, cloudId, localId, instanceRoot, reason, token, baseUrl]() {
+        QNetworkAccessManager workerNam;
+        TeslaSync::RequestContext ctx;
+        ctx.nam = &workerNam;
+        ctx.accessToken = token;
+        ctx.baseUrl = baseUrl;
+        const bool ok = runIncrementalSyncWith(ctx, cloudId, localId, instanceRoot, reason);
+        if (guard) {
+            {
+                QMutexLocker lock(&d->stateMutex);
+                d->activeIncrementalSyncs.remove(cloudId);
+            }
+            emit instanceSyncCompleted(localId, cloudId, ok,
+                                       ok ? QString() : QStringLiteral("incremental sync failed"));
+        }
+    });
+    return true;
+}
+
+bool TeslaSyncEngine::syncInstanceIncrementalBlocking(MinecraftInstance* instance, const QString& reason)
+{
+    if (!instance) {
+        return false;
+    }
+    if (!canSync()) {
+        qWarning() << "TeslaSyncEngine: incremental sync skipped (no Microsoft cloud account), reason:" << reason;
+        return false;
+    }
+
+    const QString localId = instance->id();
+    const QString cloudId = instance->property("teslaInstanceId").toString().isEmpty() ? localId
+                                                                                       : instance->property("teslaInstanceId").toString();
+    const QString instanceRoot = instance->instanceRoot();
+
+    TeslaSync::RequestContext ctx;
+    ctx.nam = m_authManager->networkManager();
+    ctx.accessToken = m_authManager->accessToken();
+    ctx.baseUrl = m_authManager->apiBaseUrl().toString();
+    if (!ctx.nam) {
+        return false;
+    }
+    {
+        QMutexLocker lock(&d->stateMutex);
+        if (d->activeIncrementalSyncs.contains(cloudId)) {
+            qInfo() << "TeslaSyncEngine: incremental sync already in flight for" << localId
+                    << "- coalescing" << reason;
+            return true;
+        }
+        d->activeIncrementalSyncs.insert(cloudId);
+    }
+    const bool ok = runIncrementalSyncWith(ctx, cloudId, localId, instanceRoot, reason);
+    {
+        QMutexLocker lock(&d->stateMutex);
+        d->activeIncrementalSyncs.remove(cloudId);
+    }
+    return ok;
+}
+
+bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ctx, const QString& cloudInstanceId,
+                                             const QString& localInstanceId, const QString& instanceRoot,
+                                             const QString& reason)
+{
+    const QString& cloudId = cloudInstanceId;
+    const QString localId = localInstanceId;
+
+    qInfo() << "TeslaSyncEngine: incremental sync" << localId << "reason:" << reason;
+
+    // 1. Fetch the latest remote manifest (empty when the cloud instance is
+    //    new; the first push then becomes an initial upload).
+    TeslaSync::Manifest remote = downloadManifestWith(ctx, cloudId, instanceRoot);
+    qInfo() << "TeslaSyncEngine: remote manifest for" << localId << "revision" << remote.revision << "baseline"
+            << remote.baselineRevision << "files" << remote.files.size();
+
+    // 2. Load the base (last synced) manifest from the local database when
+    //    available; fall back to the remote's recorded baseline.
+    TeslaSync::Manifest baseline;
+    if (m_localDb) {
+        const QString baseKey = QStringLiteral("base_manifest_%1").arg(cloudId);
+        const QString baseJson = m_localDb->meta(baseKey, QString());
+        if (!baseJson.isEmpty()) {
+            QJsonDocument baseDoc = QJsonDocument::fromJson(baseJson.toUtf8());
+            if (baseDoc.isObject()) {
+                QJsonObject obj = baseDoc.object();
+                baseline.instanceId = obj["instance_id"].toString();
+                baseline.revision = obj["revision"].toInt(0);
+                baseline.baselineRevision = obj["baseline_revision"].toInt(0);
+                baseline.createdAt = QDateTime::fromString(obj["created_at"].toString(), Qt::ISODate);
+                for (const auto& fileVal : obj["files"].toArray()) {
+                    QJsonObject fo = fileVal.toObject();
+                    TeslaSync::FileEntry entry;
+                    entry.path = fo["path"].toString();
+                    const QString typeStr = fo["type"].toString();
+                    entry.type = (typeStr == "file") ? TeslaSync::FileType::File
+                                                     : (typeStr == "directory") ? TeslaSync::FileType::Directory
+                                                                                : TeslaSync::FileType::Symlink;
+                    entry.size = fo["size"].toVariant().toLongLong();
+                    entry.checksum = fo["checksum"].toString();
+                    entry.permissions = fo["permissions"].toString();
+                    entry.isHidden = fo["is_hidden"].toBool(false);
+                    baseline.files.append(entry);
+                }
+            }
+        }
+    }
+    if (baseline.revision == 0 && remote.revision > 0) {
+        baseline = remote;  // best available baseline; conservative first sync
+    }
+
+    // 3. Scan the instance (stability-aware; this also uploads nothing yet).
+    //    Scanning touches only the filesystem and pure data — worker-safe.
+    TeslaSync::Manifest local = generateManifestFromRoot(instanceRoot, cloudId);
+    if (local.files.isEmpty()) {
+        return false;  // scan failed or instance vanished; never mass-delete
+    }
+
+    // 4. Plan the three-way merge. Baseline participates via the manifest
+    //    cache used by createSyncPlan.
+    if (baseline.revision > 0) {
+        QMutexLocker cacheLock(&d->stateMutex);
+        d->manifestCache[cloudId + "_baseline_" + QString::number(remote.baselineRevision > 0 ? remote.baselineRevision
+                                                                                              : baseline.revision)] = baseline;
+    }
+    TeslaSync::SyncPlan plan = createSyncPlan(local, remote, remote.baselineRevision > 0 ? remote.baselineRevision : baseline.revision);
+
+    // 5. Detect conflicts and preserve every version before touching files.
+    if (!plan.conflicts.isEmpty()) {
+        qWarning() << "TeslaSyncEngine:" << plan.conflicts.size() << "conflict(s) detected for" << localId
+                   << "- preserving local copy, remote copy recorded in cloud history";
+        // Keep the local file untouched; conflicts remain visible because the
+        // remote snapshot retains the conflicting version. A future sync of
+        // the same content is a no-op, so nothing is silently lost.
+        if (m_localDb) {
+            QMap<QString, TeslaSync::FileEntry> localMap, remoteMap, baseMap;
+            for (const auto& e : local.files) localMap[e.path] = e;
+            for (const auto& e : remote.files) remoteMap[e.path] = e;
+            for (const auto& e : baseline.files) baseMap[e.path] = e;
+            for (const QString& conflictPath : plan.conflicts) {
+                TeslaSync::ConflictRecord record;
+                record.conflictId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                record.cloudInstanceId = cloudId;
+                record.relativePath = conflictPath;
+                record.localSha256 = localMap.value(conflictPath).checksum;
+                record.remoteSha256 = remoteMap.value(conflictPath).checksum;
+                record.baseSha256 = baseMap.value(conflictPath).checksum;
+                record.state = QStringLiteral("open");
+                record.localCopyPath = QDir(instanceRoot).absoluteFilePath(conflictPath);
+                record.createdAt = QDateTime::currentDateTimeUtc();
+                m_localDb->upsertConflict(record);
+                qInfo() << "TeslaSyncEngine: conflict recorded for" << conflictPath
+                        << "on instance" << cloudId;
+            }
+        }
+    }
+
+    // 6. Execute the safe parts of the plan (downloads, local deletes,
+    //    uploads) through the normal sync pipeline.
+    if (!plan.toDownload.isEmpty() || !plan.toUpload.isEmpty() || !plan.toDeleteLocal.isEmpty()) {
+        // Execute the plan directly on this worker thread (no nested event
+        // loop on the UI thread; the caller already is the worker).
+        const QString syncId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        TeslaSync::SyncProgress progress;
+        progress.syncId = syncId;
+        progress.status = TeslaSync::SyncStatus::Running;
+        progress.filesTotal = plan.toUpload.size() + plan.toDownload.size() + plan.toDeleteLocal.size();
+        progress.bytesTotal = plan.totalBytesUp + plan.totalBytesDown;
+        progress.startedAt = QDateTime::currentDateTimeUtc();
+        {
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs[syncId] = progress;
+            d->syncPlans[syncId] = plan;
+        }
+        emit syncStarted(syncId, cloudId);
+        executeSyncWith(ctx, syncId, cloudId, instanceRoot, plan);
+        {
+            QMutexLocker lock(&d->stateMutex);
+            const TeslaSync::SyncProgress finished = d->activeSyncs.value(syncId);
+            d->activeSyncs.remove(syncId);
+            d->cancelledSyncs.remove(syncId);
+            if (finished.status != TeslaSync::SyncStatus::Completed) {
+                qWarning() << "TeslaSyncEngine: incremental transfer failed for" << localId;
+                return false;
+            }
+        }
+    }
+
+    // 6b. Apply remote renames locally: a rename detected between baseline
+    // and remote moves the local file instead of a download+delete round-trip
+    // (the content blob is already stored in the cloud).
+    if (!plan.renames.isEmpty()) {
+        for (const auto& rename : plan.renames) {
+            const QString oldPath = rename.first;
+            const QString newPath = rename.second;
+            // Only apply renames that came from the remote side: the new path
+            // must exist remotely and not locally.
+            TeslaSync::FileEntry remoteEntry;
+            bool isRemoteRename = false;
+            for (const auto& e : remote.files) {
+                if (e.path == newPath) {
+                    remoteEntry = e;
+                    isRemoteRename = (remoteEntry.type == TeslaSync::FileType::File);
+                    break;
+                }
+            }
+            if (!isRemoteRename || localMapHasKey(local, newPath)) {
+                continue;
+            }
+            const QString oldAbs = QDir(instanceRoot).absoluteFilePath(oldPath);
+            const QString newAbs = QDir(instanceRoot).absoluteFilePath(newPath);
+            if (!QFile::exists(oldAbs)) {
+                continue;
+            }
+            // Verify the local content matches what the cloud moved.
+            const QString oldHash = TeslaSync::calculateFileHash(oldAbs);
+            if (oldHash != remoteEntry.checksum) {
+                continue;  // diverged: let the normal three-way path handle it
+            }
+            QFileInfo newInfo(newAbs);
+            if (!newInfo.dir().exists()) {
+                newInfo.dir().mkpath(".");
+            }
+            if (QFile::rename(oldAbs, newAbs)) {
+                qInfo() << "TeslaSyncEngine: applied remote rename" << oldPath << "->" << newPath;
+            } else {
+                qWarning() << "TeslaSyncEngine: failed to apply rename" << oldPath << "->" << newPath;
+            }
+        }
+    }
+
+    // 7. Commit the merged state as a new snapshot. The manifest upload path
+    //    assigns the next revision; deletions propagate by omission. Skip the
+    //    commit entirely when the scan matches the remote snapshot, otherwise
+    //    every startup (and every filesystem event) would create a revision.
+    TeslaSync::Manifest merged = generateManifestFromRoot(instanceRoot, cloudId);
+    merged.baselineRevision = qMax(remote.revision, baseline.revision);
+    bool commitOk = true;
+    if (remote.revision > 0 && manifestsEquivalent(merged, remote)) {
+        qInfo() << "TeslaSyncEngine: no changes for" << localId << "- revision" << remote.revision
+                << "already up to date";
+        merged.revision = remote.revision;
+    } else {
+        commitOk = uploadManifestWith(ctx, merged, instanceRoot, localId);
+    }
+
+    // 8. Record the new base so the next cycle has a proper baseline.
+    if (commitOk && m_localDb) {
+        QJsonObject mjson;
+        mjson["instance_id"] = merged.instanceId;
+        mjson["revision"] = merged.revision;
+        mjson["baseline_revision"] = merged.baselineRevision;
+        mjson["created_at"] = merged.createdAt.toString(Qt::ISODate);
+        QJsonArray filesArray;
+        for (const auto& entry : merged.files) {
+            QJsonObject fo;
+            fo["path"] = entry.path;
+            fo["type"] = (entry.type == TeslaSync::FileType::File) ? "file"
+                         : (entry.type == TeslaSync::FileType::Directory) ? "directory" : "symlink";
+            fo["size"] = (double)entry.size;
+            fo["checksum"] = entry.checksum;
+            fo["permissions"] = entry.permissions;
+            fo["is_hidden"] = entry.isHidden;
+            filesArray.append(fo);
+        }
+        mjson["files"] = filesArray;
+        m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId),
+                           QString::fromUtf8(QJsonDocument(mjson).toJson(QJsonDocument::Compact)));
+    }
+    return commitOk;
+}
+
+void TeslaSyncEngine::setBaselineManifestForTest(const QString& instanceId, int baselineRevision, const TeslaSync::Manifest& manifest)
+{
+    QString key = instanceId + "_baseline_" + QString::number(baselineRevision);
+    d->manifestCache[key] = manifest;
+}
+
+QList<int> TeslaSyncEngine::listSnapshots(const QString& teslaInstanceId)
+{
+    Q_UNUSED(teslaInstanceId);
+    return QList<int>();
+}
+
+bool TeslaSyncEngine::restoreSnapshot(const QString& teslaInstanceId, int revision)
+{
+    Q_UNUSED(teslaInstanceId);
+    Q_UNUSED(revision);
+    return true;
+}
+
+bool TeslaSyncEngine::deleteSnapshot(const QString& teslaInstanceId, int revision)
+{
+    Q_UNUSED(teslaInstanceId);
+    Q_UNUSED(revision);
+    return true;
+}

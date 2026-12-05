@@ -1,0 +1,39 @@
+# Render blueprint for the TeslaLauncher backend (free web service).
+#
+# The free plan has an ephemeral disk, so the database and blobs live outside
+# Render: PostgreSQL (e.g. Neon free tier) and Cloudflare R2 (S3 API).
+#
+# Deploy: push this repo to GitHub, then Render -> New -> Blueprint and pick
+# the repo containing this file (set the blueprint path to backend/render.yaml
+# and the service root directory is handled by rootDir below).
+services:
+  - type: web
+    name: teslalauncher-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false # Neon PostgreSQL connection string (postgresql://...)
+      - key: JWT_SECRET
+        generateValue: true
+      - key: STORAGE_TYPE
+        value: minio
+      - key: MINIO_ENDPOINT
+        sync: false # <ACCOUNT_ID>.r2.cloudflarestorage.com
+      - key: MINIO_ACCESS_KEY
+        sync: false # R2 API token access key id
+      - key: MINIO_SECRET_KEY
+        sync: false # R2 API token secret
+      - key: MINIO_BUCKET
+        value: teslalauncher-blobs
+      - key: MINIO_SECURE
+        value: "true"
+      - key: MINIO_REGION
+        value: auto
+      - key: LOG_LEVEL
+        value: INFO

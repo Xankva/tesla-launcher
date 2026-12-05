@@ -1,0 +1,20 @@
+[project]
+name = "teslalauncher-backend"
+version = "1.0.0"
+description = "TeslaLauncher cloud sync backend (FastAPI, Cloudflare Worker + D1 + R2)"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi",
+    "pydantic",
+    "pydantic-settings",
+    "sqlalchemy",
+    "sqlalchemy-cloudflare-d1",
+    "python-multipart",
+    "email-validator",
+    "httpx",
+    "aiofiles",
+    "typing-extensions",
+]
+
+[dependency-groups]
+dev = ["workers-py", "workers-runtime-sdk"]

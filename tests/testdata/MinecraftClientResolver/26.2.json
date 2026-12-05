@@ -1,0 +1,53 @@
+{
+    "id": "26.2",
+    "type": "release",
+    "mainClass": "net.minecraft.client.main.Main",
+    "assets": "32",
+    "assetIndex": {
+        "id": "32",
+        "size": 12345,
+        "sha1": "abc123",
+        "url": "https://resources.download.minecraft.net/32/32abcd1234efgh5678",
+        "totalSize": 493800
+    },
+    "javaVersion": {
+        "component": "java-runtime-epsilon",
+        "majorVersion": 25
+    },
+    "downloads": {
+        "client": {
+            "sha1": "2dc72797acbc1b63fc16a11c4ac393605f453754",
+            "size": 39193383,
+            "url": "https://piston-data.mojang.com/v1/objects/2dc72797acbc1b63fc16a11c4ac393605f453754/client.jar"
+        },
+        "server": {
+            "sha1": "serverhash123",
+            "size": 35000000,
+            "url": "https://piston-data.mojang.com/v1/objects/serverhash123/server.jar"
+        }
+    },
+    "libraries": [
+        {
+            "name": "net.java.dev.jna:jna:5.13.0",
+            "downloads": {
+                "artifact": {
+                    "sha1": "jnasha1",
+                    "size": 1000000,
+                    "url": "https://libraries.minecraft.net/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar"
+                }
+            }
+        }
+    ],
+    "arguments": {
+        "game": [
+            "--username",
+            "${auth_player_name}",
+            "--version",
+            "${version_name}"
+        ],
+        "jvm": [
+            "-Xmx2G",
+            "-XX:+UnlockExperimentalVMOptions"
+        ]
+    }
+}

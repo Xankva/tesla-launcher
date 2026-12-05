@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+# Local dev data
+*.db
+*.db-wal
+*.db-shm
+storage/
+# Worker build output
+.wrangler/
+node_modules/
+worker_build/

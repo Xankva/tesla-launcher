@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop">
+  <id>@Launcher_AppID@</id>
+  <name>TeslaLauncher</name>
+  <summary>Next-generation Minecraft Launcher with full-instance cloud synchronization</summary>
+  <developer id="com.teslalauncher">
+    <name>TeslaLauncher Contributors</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>TeslaLauncher is a custom launcher for Minecraft based on PrismLauncher, featuring a powerful cloud synchronization ecosystem that allows users to keep their entire Minecraft instances synchronized across multiple computers.</p>
+    <p>Features:</p>
+    <ul>
+      <li>Full-instance cloud synchronization (mods, configs, worlds, resource packs, everything)</li>
+      <li>Bidirectional sync across multiple devices</li>
+      <li>File integrity verification with SHA-256/BLAKE3 checksums</li>
+      <li>Automatic conflict detection and resolution</li>
+      <li>Cloud-backed instance version history with rollback</li>
+      <li>Cross-device playtime synchronization</li>
+      <li>Resumable transfers for large instances</li>
+      <li>All PrismLauncher features: Fabric, Forge, Quilt, NeoForge support</li>
+      <li>Java runtime management, Microsoft authentication</li>
+      <li>Instance isolation, world management, mod installation</li>
+      <li>Customizable themes and UI</li>
+    </ul>
+  </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The main TeslaLauncher window</caption>
+      <image type="source" width="1030" height="764">https://teslalauncher.com/img/screenshots/LauncherDark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Cloud synchronization dashboard</caption>
+      <image type="source" width="1126" height="850">https://teslalauncher.com/img/screenshots/SyncDashboardDark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Instance synchronization status</caption>
+      <image type="source" width="930" height="677">https://teslalauncher.com/img/screenshots/InstanceSyncDark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Conflict resolution</caption>
+      <image type="source" width="848" height="558">https://teslalauncher.com/img/screenshots/ConflictResolutionDark.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="@Launcher_VERSION_NAME@" date="@Launcher_BUILD_TIMESTAMP@"></release>
+  </releases>
+  <url type="homepage">https://teslalauncher.com/</url>
+  <url type="bugtracker">https://github.com/TeslaLauncher/TeslaLauncher/issues</url>
+  <url type="faq">https://teslalauncher.com/wiki/overview/faq/</url>
+  <url type="help">https://teslalauncher.com/wiki/</url>
+  <url type="donation">https://opencollective.com/teslalauncher</url>
+  <url type="translate">https://hosted.weblate.org/projects/teslalauncher/launcher</url>
+  <url type="contact">https://teslalauncher.com/discord</url>
+  <url type="vcs-browser">https://github.com/TeslaLauncher/TeslaLauncher</url>
+  <url type="contribute">https://github.com/TeslaLauncher/TeslaLauncher/blob/develop/CONTRIBUTING.md</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-fantasy">moderate</content_attribute>
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <launchable type="desktop-id">@Launcher_AppID@.desktop</launchable>
+</component>

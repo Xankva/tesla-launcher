@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ *  TeslaLauncher - Minecraft Launcher with Cloud Synchronization
+ *  Copyright (C) 2026 TeslaLauncher Contributors
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, version 3.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include <QObject>
+#include <QString>
+#include <QDateTime>
+#include <QMap>
+#include <QList>
+#include <memory>
+#include <functional>
+
+class TeslaAuthManager;
+class MinecraftInstance;
+class QNetworkAccessManager;
+namespace TeslaSync {
+class LocalSyncDatabase;
+
+//! Everything a network call needs. When work runs on a worker thread, the
+//! context carries a QNetworkAccessManager that *lives in that thread*
+//! (QNetworkAccessManager must be used from its own thread) plus the captured
+//! credentials, so the worker never touches main-thread objects.
+struct RequestContext {
+    QNetworkAccessManager* nam = nullptr;
+    QString accessToken;
+    QString baseUrl;
+};
+}
+
+namespace TeslaSync {
+
+// Calculate SHA-256 hash of a file
+QString calculateFileHash(const QString& filePath);
+
+enum class SyncOperation {
+    Upload,
+    Download,
+    Delete,
+    Validate
+};
+
+enum class SyncStatus {
+    Pending,
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled
+};
+
+enum class FileType {
+    File,
+    Directory,
+    Symlink
+};
+
+enum class ConflictResolution {
+    KeepLocal,
+    KeepRemote,
+    KeepBoth,
+    ManualMerge
+};
+
+struct FileEntry {
+    QString path;
+    FileType type = FileType::File;
+    qint64 size = 0;
+    QDateTime modifiedAt;
+    QString checksum;  // SHA-256 hex
+    QString permissions;  // Normalized mode bits
+    bool isHidden = false;
+};
+
+struct Manifest {
+    QString instanceId;
+    int revision = 0;
+    int baselineRevision = 0;
+    QDateTime createdAt;
+    QList<FileEntry> files;
+    QMap<QString, QString> directoryChecksums;  // For empty directory tracking
+};
+
+struct SyncPlan {
+    QString instanceId;
+    int baselineRevision = 0;
+    int targetRevision = 0;
+    QList<FileEntry> toUpload;
+    QList<FileEntry> toDownload;
+    QList<QString> toDeleteLocal;
+    QList<QString> toDeleteRemote;
+    QList<QString> conflicts;
+    //! Detected renames: {fromPath (old), toPath (new)}. Local renames cost
+    //! no transfer (content blob already in cloud); remote renames are
+    //! applied as local file moves instead of download+delete.
+    QList<QPair<QString, QString>> renames;
+    qint64 totalBytesUp = 0;
+    qint64 totalBytesDown = 0;
+};
+
+struct SyncProgress {
+    QString syncId;
+    SyncStatus status = SyncStatus::Pending;
+    int filesTotal = 0;
+    int filesCompleted = 0;
+    qint64 bytesTotal = 0;
+    qint64 bytesCompleted = 0;
+    qint64 uploadSpeed = 0;  // bytes/sec
+    qint64 downloadSpeed = 0;  // bytes/sec
+    QString currentFile;
+    QString errorMessage;
+    QDateTime startedAt;
+    QDateTime estimatedCompletion;
+};
+
+struct ConflictInfo {
+    QString filePath;
+    FileEntry localVersion;
+    FileEntry remoteVersion;
+    FileEntry baselineVersion;  // Empty if no baseline
+    QDateTime localModified;
+    QDateTime remoteModified;
+    QString suggestedResolution;
+};
+
+struct ValidationResult {
+    QString instanceId;
+    int totalFiles = 0;
+    int matchingFiles = 0;
+    int modifiedFiles = 0;
+    int missingLocalFiles = 0;
+    int extraLocalFiles = 0;
+    int corruptedFiles = 0;
+    int missingRemoteFiles = 0;
+    int conflictFiles = 0;
+    qint64 bytesNeedingRepair = 0;
+    QList<QString> errors;
+    bool isValid = false;
+};
+
+}  // namespace TeslaSync
+
+class TeslaSyncEngine : public QObject
+{
+    Q_OBJECT
+public:
+    explicit TeslaSyncEngine(TeslaAuthManager* authManager, QObject* parent = nullptr);
+    virtual ~TeslaSyncEngine() override;
+
+    // Initialize the sync engine
+    void initialize();
+
+    //! Attach the durable local sync database (optional but recommended).
+    void setLocalDatabase(TeslaSync::LocalSyncDatabase* db) { m_localDb = db; }
+
+    //! Full push+pull cycle for one instance: pull remote manifest, plan
+    //! against the local baseline, apply safe changes, upload local changes
+    //! and commit a new snapshot. The heavy work runs on a worker thread;
+    //! this returns true when the job was queued. Completion (and the real
+    //! result) arrives through instanceSyncCompleted().
+    bool syncInstanceIncremental(MinecraftInstance* instance, const QString& reason = QString());
+
+    //! Synchronous variant for callers that must have the result immediately
+    //! (tests, launch gate). Runs on the calling thread with the shared
+    //! network manager.
+    bool syncInstanceIncrementalBlocking(MinecraftInstance* instance, const QString& reason = QString());
+
+    // Generate manifest for a local instance
+    TeslaSync::Manifest generateManifest(MinecraftInstance* instance);
+
+    // Upload manifest to cloud
+    bool uploadManifest(const TeslaSync::Manifest& manifest, MinecraftInstance* instance);
+
+    // Download manifest from cloud
+    TeslaSync::Manifest downloadManifest(const QString& teslaInstanceId, MinecraftInstance* instance);
+
+    // Compare local and remote manifests to create sync plan
+    TeslaSync::SyncPlan createSyncPlan(const TeslaSync::Manifest& local, const TeslaSync::Manifest& remote, int baselineRevision);
+
+    // Execute synchronization
+    QString startSync(const QString& teslaInstanceId, const TeslaSync::SyncPlan& plan, MinecraftInstance* instance);
+
+    // Validate instance integrity
+    TeslaSync::ValidationResult validateInstance(const QString& teslaInstanceId, MinecraftInstance* instance);
+
+    // Repair instance from cloud
+    bool repairInstance(const QString& teslaInstanceId, MinecraftInstance* instance, const TeslaSync::ValidationResult& validation);
+
+    // Pause/resume/cancel sync
+    bool pauseSync(const QString& syncId);
+    bool resumeSync(const QString& syncId);
+    bool cancelSync(const QString& syncId);
+
+    // Get sync progress
+    TeslaSync::SyncProgress getProgress(const QString& syncId) const;
+
+    // Validate instance integrity
+    TeslaSync::ValidationResult validateInstance(const QString& teslaInstanceId);
+
+    // Repair instance from cloud
+    bool repairInstance(const QString& teslaInstanceId, const TeslaSync::ValidationResult& validation);
+
+    // Conflict detection
+    QList<TeslaSync::ConflictInfo> detectConflicts(const TeslaSync::Manifest& local, const TeslaSync::Manifest& remote, int baselineRevision);
+
+    // Test helper: populate baseline manifest cache
+    void setBaselineManifestForTest(const QString& instanceId, int baselineRevision, const TeslaSync::Manifest& manifest);
+
+    // Resolve conflict
+    bool resolveConflict(const QString& teslaInstanceId, const QString& filePath, TeslaSync::ConflictResolution resolution);
+
+    // List available snapshots
+    QList<int> listSnapshots(const QString& teslaInstanceId);
+
+    // Restore snapshot
+    bool restoreSnapshot(const QString& teslaInstanceId, int revision);
+
+    // Delete snapshot
+    bool deleteSnapshot(const QString& teslaInstanceId, int revision);
+
+    // Per-instance cloud status (used by the instance list UI)
+    void refreshInstanceSyncStates();
+    bool isInstanceSynced(const QString& teslaInstanceId) const;
+    QDateTime instanceLastSyncedAt(const QString& teslaInstanceId) const;
+    //! Whether the backend knows about this instance at all.
+    bool hasCloudInstance(const QString& teslaInstanceId) const;
+    //! Latest cloud revision, or 0 when the instance is unknown.
+    int instanceCloudRevision(const QString& teslaInstanceId) const;
+    //! Total bytes stored in the cloud for this instance.
+    qint64 instanceCloudStorageBytes(const QString& teslaInstanceId) const;
+
+    //! Cloud sync is only available for accounts created via Microsoft login.
+    bool canSync() const;
+
+signals:
+    void syncStarted(const QString& syncId, const QString& instanceId);
+    //! One queued incremental sync finished (result of syncInstanceIncremental).
+    void instanceSyncCompleted(const QString& localInstanceId, const QString& cloudInstanceId, bool success,
+                               const QString& error);
+    //! A worker hit an authentication failure; the UI thread should refresh the token.
+    void tokenRefreshNeeded();
+    void syncProgress(const QString& syncId, const TeslaSync::SyncProgress& progress);
+    void syncCompleted(const QString& syncId, bool success, const QString& errorMessage);
+    void syncPaused(const QString& syncId);
+    void syncResumed(const QString& syncId);
+    void syncCancelled(const QString& syncId);
+    void conflictDetected(const QString& syncId, const QList<TeslaSync::ConflictInfo>& conflicts);
+    void validationCompleted(const QString& instanceId, const TeslaSync::ValidationResult& result);
+    void repairCompleted(const QString& instanceId, bool success);
+    void instanceSyncStateChanged(const QString& instanceId, bool synced, const QDateTime& lastSyncedAt);
+    void instanceSyncStatesRefreshed();
+
+private:
+    void executeSync(const QString& syncId, const QString& teslaInstanceId, const TeslaSync::SyncPlan& plan, MinecraftInstance* instance);
+
+    // Context-based implementations. The public methods build a context from
+    // the shared (main-thread) network manager; worker threads build one with
+    // their own manager. All of them only touch their arguments and the
+    // mutex-protected Private state — never instance objects.
+    TeslaSync::Manifest downloadManifestWith(const TeslaSync::RequestContext& ctx, const QString& teslaInstanceId,
+                                             const QString& instanceRoot);
+    bool uploadManifestWith(const TeslaSync::RequestContext& ctx, const TeslaSync::Manifest& manifest,
+                            const QString& instanceRoot, const QString& localInstanceId);
+    void executeSyncWith(const TeslaSync::RequestContext& ctx, const QString& syncId, const QString& teslaInstanceId,
+                         const QString& instanceRoot, const TeslaSync::SyncPlan& plan);
+    bool runIncrementalSyncWith(const TeslaSync::RequestContext& ctx, const QString& cloudInstanceId,
+                                const QString& localInstanceId, const QString& instanceRoot, const QString& reason);
+    //! Pure filesystem scan (no instance object access; worker-safe).
+    TeslaSync::Manifest generateManifestFromRoot(const QString& instanceRoot, const QString& cloudInstanceId);
+    //! Resumable multipart upload of one large file; returns true when the
+    //! backend verified and registered the blob.
+    bool uploadBlobMultipart(const TeslaSync::RequestContext& ctx, const QString& filePath,
+                             const TeslaSync::FileEntry& entry);
+
+    TeslaAuthManager* m_authManager = nullptr;
+    TeslaSync::LocalSyncDatabase* m_localDb = nullptr;
+    class Private;
+    std::unique_ptr<Private> d;
+};
+
+using TeslaSyncEnginePtr = std::shared_ptr<TeslaSyncEngine>;
+
+Q_DECLARE_METATYPE(TeslaSync::SyncOperation)
+Q_DECLARE_METATYPE(TeslaSync::SyncStatus)
+Q_DECLARE_METATYPE(TeslaSync::FileType)
+Q_DECLARE_METATYPE(TeslaSync::ConflictResolution)
+Q_DECLARE_METATYPE(TeslaSync::FileEntry)
+Q_DECLARE_METATYPE(TeslaSync::Manifest)
+Q_DECLARE_METATYPE(TeslaSync::SyncPlan)
+Q_DECLARE_METATYPE(TeslaSync::SyncProgress)
+Q_DECLARE_METATYPE(TeslaSync::ConflictInfo)
+Q_DECLARE_METATYPE(TeslaSync::ValidationResult)

@@ -1,0 +1,38 @@
+{
+    "id": "1.21.4",
+    "type": "release",
+    "mainClass": "net.minecraft.client.main.Main",
+    "assets": "1.21.4",
+    "assetIndex": {
+        "id": "1.21.4",
+        "size": 12345,
+        "sha1": "abc123",
+        "url": "https://resources.download.minecraft.net/1.21.4/abcd1234",
+        "totalSize": 493800
+    },
+    "downloads": {
+        "server": {
+            "sha1": "serverhash123",
+            "size": 35000000,
+            "url": "https://piston-data.mojang.com/v1/objects/serverhash123/server.jar"
+        }
+    },
+    "libraries": [
+        {
+            "name": "net.java.dev.jna:jna:5.13.0",
+            "downloads": {
+                "artifact": {
+                    "sha1": "jnasha1",
+                    "size": 1000000,
+                    "url": "https://libraries.minecraft.net/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar"
+                }
+            }
+        }
+    ],
+    "arguments": {
+        "game": [
+            "--username",
+            "${auth_player_name}"
+        ]
+    }
+}
