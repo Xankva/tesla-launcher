@@ -51,6 +51,54 @@ jobs:
         with:
           submodules: true
 
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-dependencies
+        with:
+          build-type: ${{ env.BUILD_TYPE }}
+          artifact-name: ${{ matrix.artifact-name }}
+          vcvars-arch: ${{ matrix.vcvars-arch }}
+          qt-version: ${{ matrix.qt-version }}
+
+      # The vcpkg toolchain is only listed in .gitmodules in this fork; there
+      # is no submodule entry in the tree, so checkout cannot fetch it.
+      # vcpkg-configuration.json pins a baseline commit, so keep history
+      # (blobless partial clone) instead of a shallow clone.
+      - name: Fetch vcpkg
+        run: |
+          if [ ! -f cmake/vcpkg/scripts/buildsystems/vcpkg.cmake ]; then
+            git clone --filter=blob:none https://github.com/microsoft/vcpkg.git cmake/vcpkg
+          fi
+
+      - name: Bootstrap vcpkg (Linux)
+        if: runner.os == 'Linux'
+        run: ./cmake/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+      - name: Bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cmake/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+
+      - name: Ensure build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          missing=()
+          for tool in ninja zip unzip; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
+
+      - name: Ensure Ninja (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          ninja --version
+
       - name: Prepare vcpkg cache directory
         run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
@@ -63,14 +111,6 @@ jobs:
           key: vcpkg-${{ runner.os }}-${{ matrix.artifact-name }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
             vcpkg-${{ runner.os }}-${{ matrix.artifact-name }}-
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-dependencies
-        with:
-          build-type: ${{ env.BUILD_TYPE }}
-          artifact-name: ${{ matrix.artifact-name }}
-          vcvars-arch: ${{ matrix.vcvars-arch }}
-          qt-version: ${{ matrix.qt-version }}
 
       - name: Configure
         run: |
