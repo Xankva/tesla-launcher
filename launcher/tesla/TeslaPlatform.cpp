@@ -384,11 +384,13 @@ bool executeSynchronous(const QString& program, const QStringList& arguments, QS
 
 bool isNetworkAvailable()
 {
-    QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
-    for (const QNetworkInterface& interface : interfaces) {
-        if (interface.flags() & QNetworkInterface::IsUp &&
-            interface.flags() & QNetworkInterface::IsRunning &&
-            !(interface.flags() & QNetworkInterface::IsLoopBack)) {
+    const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    // NOTE: do not name this variable "interface" - Windows headers define
+    // `interface` as a macro (struct), which breaks the MSVC build.
+    for (const QNetworkInterface& networkInterface : interfaces) {
+        if (networkInterface.flags() & QNetworkInterface::IsUp &&
+            networkInterface.flags() & QNetworkInterface::IsRunning &&
+            !(networkInterface.flags() & QNetworkInterface::IsLoopBack)) {
             return true;
         }
     }

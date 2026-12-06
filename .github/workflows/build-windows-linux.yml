@@ -128,7 +128,10 @@ jobs:
         with:
           name: teslalauncher-${{ matrix.artifact-name }}
           if-no-files-found: error
+          # Ninja Multi-Config appends the configuration directory, so the
+          # binary lives in build/Release/ (build/ is used by single-config).
           path: |
             build/teslalauncher
             build/teslalauncher.exe
+            build/Release/teslalauncher
             build/Release/teslalauncher.exe
