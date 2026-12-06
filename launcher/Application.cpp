@@ -118,6 +118,11 @@
 #include <QStyleHints>
 #include <QTranslator>
 #include <QWindow>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <memory>
+#include <thread>
 #include <utility>
 
 #include "InstanceList.h"
@@ -309,6 +314,51 @@ std::tuple<QDateTime, QString, QString, QString, QString> readLockFile(const QSt
         }
     }
     return std::make_tuple(timestamp, from, to, target, dataPath);
+}
+
+/**
+ * Schedule a hard process termination unless the normal shutdown wins first.
+ *
+ * Qt's shutdown waits for the global QThreadPool, so an in-flight cloud sync
+ * stuck in a blocking network loop can keep the process alive indefinitely
+ * after quit() (the observed "tray Exit leaves the process running" bug).
+ * A detached watchdog thread is unaffected by the blocked UI thread and
+ * guarantees the process actually ends.
+ *
+ * The first caller wins, so the shortest grace period is used. The returned
+ * token cancels the watchdog (e.g. the user aborted an exit drain); cancelling
+ * also allows a later quit path to arm its own watchdog.
+ */
+std::atomic<bool> g_forcedExitScheduled{false};
+
+using ForcedExitToken = std::shared_ptr<std::atomic<bool>>;
+
+ForcedExitToken scheduleForcedExit(int graceMs)
+{
+    if (g_forcedExitScheduled.exchange(true)) {
+        return {};
+    }
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    std::thread([graceMs, cancel]() {
+        constexpr int stepMs = 50;
+        for (int waited = 0; waited < graceMs; waited += stepMs) {
+            if (cancel->load()) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(stepMs));
+        }
+        std::_Exit(0);
+    }).detach();
+    return cancel;
+}
+
+void cancelForcedExit(const ForcedExitToken& token)
+{
+    if (!token) {
+        return;
+    }
+    token->store(true);
+    g_forcedExitScheduled.store(false);
 }
 }  // namespace
 
@@ -1058,6 +1108,25 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         }
     });
 
+    // After any incremental sync finishes, re-read the authoritative
+    // per-instance state from the backend (debounced). The engine already
+    // emits local state changes; this corrects the list when the backend
+    // disagrees (e.g. a commit was rejected after the local status flipped).
+    connect(m_syncEngine.get(), &TeslaSyncEngine::instanceSyncCompleted, this,
+            [this](const QString&, const QString&, bool, const QString&) {
+                if (m_syncStateRefreshScheduled || !m_authManager || !m_authManager->isMicrosoftAccount()) {
+                    return;
+                }
+                m_syncStateRefreshScheduled = true;
+                QTimer::singleShot(1500, this, [this]() {
+                    m_syncStateRefreshScheduled = false;
+                    // Never start a blocking backend refresh while exiting.
+                    if (m_syncEngine && !m_exitDraining) {
+                        m_syncEngine->refreshInstanceSyncStates();
+                    }
+                });
+            });
+
     // System tray (Steam-style lifecycle). Availability is platform/session
     // dependent; the launcher runs fine without it.
     m_trayManager = std::make_unique<TeslaSync::TrayManager>(this);
@@ -1074,7 +1143,28 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
             ShowGlobalSettings(m_mainWindow, "tesla_cloud");
         });
         connect(m_trayManager.get(), &TeslaSync::TrayManager::exitRequested, this, [this]() {
-            requestExit(0);
+            // User explicitly requested exit from the tray. requestExit()
+            // stops background sync, flushes the local database and ends
+            // playtime sessions, but Qt's shutdown waits for the global
+            // thread pool: a sync worker blocked in a network loop can keep
+            // the process alive indefinitely after the event loop stops (the
+            // observed "tray Exit does nothing until Ctrl+C" bug). Arm a
+            // detached watchdog so termination is guaranteed.
+            if (m_mainWindow) {
+                m_mainWindow->hide();
+            }
+            if (m_trayManager && m_trayManager->tray()) {
+                m_trayManager->tray()->hide();
+            }
+            qInfo() << "Application: tray exit requested";
+            // Arm before requestExit(): exit() emits aboutToQuit synchronously,
+            // and the first (shortest) watchdog must win.
+            const ForcedExitToken watchdog = scheduleForcedExit(3000);
+            if (!requestExit(0)) {
+                // The user aborted the exit drain: keep running.
+                cancelForcedExit(watchdog);
+                qInfo() << "Application: tray exit cancelled";
+            }
         });
     }
 
@@ -1096,8 +1186,9 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
 
         // Pull the latest cloud state before launching. The transfer runs on
         // a worker thread; a short nested loop here only waits for its
-        // completion signal (the UI keeps processing events).
-        if (m_authManager->isAuthenticated() && m_syncEngine && libraryBlocked() == false) {
+        // completion signal (the UI keeps processing events). This is
+        // best-effort and never gates the launch itself.
+        if (m_authManager->isAuthenticated() && m_syncEngine) {
             MinecraftInstance* inst = m_instances->getInstanceById(instanceId);
             if (inst) {
                 QString cloudId = inst->property("teslaInstanceId").toString();
@@ -1236,6 +1327,11 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
 #endif
 
     connect(this, &Application::aboutToQuit, this, [this]() {
+        qInfo() << "Application: aboutToQuit";
+        // Backstop for every quit path (File > Exit, last window closed, ...):
+        // shutdown waits on the global thread pool, which can be stuck in a
+        // blocking cloud request. Give normal cleanup a moment, then exit.
+        scheduleForcedExit(5000);
         if (m_instances) {
             // save any remaining instance state
             m_instances->saveNow();
@@ -1622,16 +1718,66 @@ void Application::performMainStartupAction()
 
     // Register every instance for continuous background synchronization and
     // run the startup pull (cloud -> local reconciliation) once the UI is up.
+    auto cloudIdFor = [](MinecraftInstance* inst) {
+        const QString cloudId = inst && inst->property("teslaInstanceId").toString().size() > 0
+                                    ? inst->property("teslaInstanceId").toString()
+                                    : (inst ? inst->id() : QString());
+        return cloudId;
+    };
     if (m_backgroundSync) {
         for (int i = 0; i < m_instances->rowCount(); ++i) {
             const QString id = m_instances->index(i).data(InstanceList::InstanceIDRole).toString();
             auto* inst = m_instances->getInstanceById(id);
             if (inst) {
                 m_backgroundSync->watchInstance(qobject_cast<MinecraftInstance*>(inst));
+                m_cloudIdByLocalId[id] = cloudIdFor(qobject_cast<MinecraftInstance*>(inst));
             }
         }
         m_backgroundSync->start();
         QTimer::singleShot(1500, this, &Application::performStartupSync);
+
+        // Keep background sync in step with the instance list: a newly added
+        // instance is watched and synchronized immediately; a removed one is
+        // unwatched and its cloud copy soft-deleted (recoverable), otherwise
+        // the next pull would re-download it.
+        connect(m_instances.get(), &InstanceList::instancesChanged, this, [this, cloudIdFor] {
+            QSet<QString> current;
+            for (int i = 0; i < m_instances->rowCount(); ++i) {
+                current.insert(m_instances->index(i).data(InstanceList::InstanceIDRole).toString());
+            }
+            for (auto it = m_cloudIdByLocalId.begin(); it != m_cloudIdByLocalId.end();) {
+                if (current.contains(it.key())) {
+                    ++it;
+                    continue;
+                }
+                const QString localId = it.key();
+                const QString cloudId = it.value();
+                it = m_cloudIdByLocalId.erase(it);
+                m_backgroundSync->unwatchInstance(localId);
+                // Delay the cloud deletion: a directory can vanish briefly
+                // during installs/moves, and we only delete when it is really gone.
+                QTimer::singleShot(30000, this, [this, localId, cloudId] {
+                    if (m_instances->getInstanceById(localId)) {
+                        return;
+                    }
+                    if (m_syncEngine) {
+                        m_syncEngine->deleteCloudInstance(cloudId);
+                    }
+                });
+            }
+            for (const QString& id : current) {
+                if (m_cloudIdByLocalId.contains(id)) {
+                    continue;
+                }
+                auto* inst = m_instances->getInstanceById(id);
+                if (!inst) {
+                    continue;
+                }
+                m_backgroundSync->watchInstance(qobject_cast<MinecraftInstance*>(inst));
+                m_cloudIdByLocalId[id] = cloudIdFor(qobject_cast<MinecraftInstance*>(inst));
+                m_backgroundSync->syncInstanceNow(id);
+            }
+        });
     }
 }
 
@@ -1682,7 +1828,8 @@ void Application::finishStartupSync(bool success)
         }
     }
 
-    // Retry automatically while the gate holds (connection may come back).
+    // Retry automatically in the background (connection may come back).
+    // This never blocks launching.
     if (!success && requireStartupSync()) {
         if (!m_startupRetryTimer) {
             m_startupRetryTimer = new QTimer(this);
@@ -1711,10 +1858,9 @@ bool Application::requireStartupSync() const
 
 bool Application::libraryBlocked() const
 {
-    // The gate only applies when a cloud account is linked and the mandatory
-    // startup sync has not finished successfully yet. Without a cloud account
-    // (or with the gate disabled in settings) the library behaves like Prism.
-    return requireStartupSync() && !m_startupSyncDone && m_authManager && m_authManager->isMicrosoftAccount();
+    // Cloud synchronization is independent of Minecraft launching and must
+    // never block a local launch. Kept as an always-false hook for callers.
+    return false;
 }
 
 void Application::showFatalErrorMessage(const QString& title, const QString& content)
@@ -1849,31 +1995,11 @@ bool Application::launch(MinecraftInstance* instance,
                          MinecraftAccountPtr accountToUse,
                          const QString& offlineName)
 {
-    // Mandatory startup synchronization: block new launches until the first
-    // cloud sync of this session completed successfully. Pending local
-    // changes are always preserved; the gate clears automatically on retry.
-    if (libraryBlocked()) {
-        QMessageBox gateBox(m_mainWindow);
-        gateBox.setIcon(QMessageBox::Warning);
-        gateBox.setWindowTitle(tr("Synchronization in progress"));
-        gateBox.setText(tr("TeslaLauncher is still synchronizing with the cloud.\n\n"
-                           "Launching is available once the initial synchronization completes "
-                           "(it retries automatically). Your local changes are safe."));
-        QPushButton* retryButton = gateBox.addButton(tr("Retry now"), QMessageBox::ActionRole);
-        gateBox.addButton(QMessageBox::Cancel);
-        if (m_mainWindow) {
-            gateBox.show();
-            gateBox.raise();
-        }
-        gateBox.exec();
-        if (gateBox.clickedButton() == retryButton && m_startupRetryTimer) {
-            m_startupSyncDone = false;
-            m_startupRetryTimer->stop();
-            performStartupSync();
-        }
-        return false;
-    }
-
+    // Cloud synchronization is INDEPENDENT of Minecraft launching and must
+    // never block a local launch. Startup sync is best-effort in the
+    // background; local changes are always preserved. (See
+    // docs/OFFLINE_LAUNCH_AUDIT.md.) We intentionally do not check
+    // libraryBlocked() here anymore.
     // A launch can be re-entered from a nested event loop (e.g. a click while
     // a blocking sync runs during launch); never start two controllers.
     if (instance->launchController()) {
@@ -1910,7 +2036,10 @@ bool Application::launch(MinecraftInstance* instance,
     } else if (instance->isRunning()) {
         showInstanceWindow(instance, "console");
         return true;
-    } else if (instance->canEdit()) {
+    } else if (instance->canEdit() && !instance->canLaunch()) {
+        // Only open the instance window instead of launching when the
+        // instance actually can't launch. canEdit() is true for almost every
+        // editable instance and must not steal a Launch click.
         showInstanceWindow(instance);
         return true;
     }

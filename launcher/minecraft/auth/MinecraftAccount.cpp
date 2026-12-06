@@ -86,6 +86,8 @@ MinecraftAccountPtr MinecraftAccount::createOffline(const QString& username)
     account->data.minecraftProfile.id = uuidFromUsername(username).toString(QUuid::Id128);
     account->data.minecraftProfile.name = username;
     account->data.minecraftProfile.validity = Validity::Certain;
+    // Offline accounts need no network; mark them ready for launching.
+    account->data.accountState = AccountState::Online;
     return account;
 }
 
@@ -163,7 +165,9 @@ void MinecraftAccount::authFailed(QString reason)
             // NOTE: this doesn't do much. There was an error of some sort.
         } break;
         case AccountTaskState::STATE_FAILED_HARD: {
-            if (accountType() == AccountType::MSA) {
+            if (accountType() == AccountType::Offline) {
+                // Offline accounts never have a network identity; nothing to clear.
+            } else if (accountType() == AccountType::MSA) {
                 data.msaToken.token = QString();
                 data.msaToken.refresh_token = QString();
                 data.msaToken.validity = Validity::None;
@@ -212,6 +216,10 @@ bool MinecraftAccount::shouldRefresh() const
      * Don't refresh broken accounts.
      * Refresh accounts that would expire in the next 12 hours (fresh token validity is 24 hours).
      */
+    // Offline accounts have no network identity; never refresh them.
+    if (data.type == AccountType::Offline) {
+        return false;
+    }
     if (isInUse()) {
         return false;
     }

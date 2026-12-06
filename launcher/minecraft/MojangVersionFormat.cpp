@@ -42,6 +42,9 @@ using namespace Json;
 #include <BuildConfig.h>
 #include "ParseUtils.h"
 
+#include <QJsonArray>
+#include <QSet>
+
 static const int CURRENT_MINIMUM_LAUNCHER_VERSION = 18;
 
 namespace {
@@ -51,6 +54,47 @@ Result<QString> optionalString(const QJsonObject& root, const QString& key)
         return requireString(root.value(key));
     }
     return {};
+}
+
+/// Extract the unconditional string entries from a Mojang `arguments.game`
+/// array. Rule-gated entries (demo user, custom resolution, quick play) are
+/// intentionally ignored because the launcher supplies those flags itself.
+///
+/// `--clientId`/`--xuid` are dropped as well: an AuthSession does not carry the
+/// Xbox user ID and Prism's own metadata format omits both options, so passing
+/// them would only forward literal `${clientid}`/`${auth_xuid}` placeholders.
+QStringList mojangGameArguments(const QJsonArray& arguments)
+{
+    static const QSet<QString> unsupportedOptions = { "--clientId", "--xuid" };
+
+    QStringList tokens;
+    for (const auto& value : arguments) {
+        if (value.isString()) {
+            tokens.append(value.toString());
+        }
+    }
+
+    QStringList out;
+    for (int i = 0; i < tokens.size(); ++i) {
+        const QString& token = tokens.at(i);
+        if (unsupportedOptions.contains(token)) {
+            // Also drop the option's value, which is the next token.
+            ++i;
+            continue;
+        }
+
+        bool skip = false;
+        for (const auto& option : unsupportedOptions) {
+            if (token.startsWith(option + '=')) {
+                skip = true;
+                break;
+            }
+        }
+        if (!skip) {
+            out.append(token);
+        }
+    }
+    return out;
 }
 
 Result<> readDownloadInfo(MojangDownloadInfo::Ptr out, const QJsonObject& obj)
@@ -152,6 +196,24 @@ Result<> MojangVersionFormat::readVersionProperties(const QJsonObject& in, Versi
     TRY_INTO(out->minecraftVersion, optionalString(in, "id"))
     TRY_INTO(out->mainClass, optionalString(in, "mainClass"))
     TRY_INTO(out->minecraftArguments, optionalString(in, "minecraftArguments"))
+
+    // 1.13+ version files replaced the single `minecraftArguments` string with
+    // a structured `arguments` object. Synthesize the legacy string form so
+    // that authentication placeholders (`${auth_player_name}`, `${auth_uuid}`,
+    // `${auth_access_token}`, ...) actually reach the game.
+    if (in.contains("arguments")) {
+        TRY_INTO(const auto& argumentsObj, requireObject(in, "arguments"))
+        if (argumentsObj.contains("game")) {
+            TRY_INTO(const auto& gameArguments, requireArray(argumentsObj.value("game")))
+            if (out->minecraftArguments.isEmpty()) {
+                auto synthesized = mojangGameArguments(gameArguments);
+                if (!synthesized.isEmpty()) {
+                    out->minecraftArguments = synthesized.join(' ');
+                }
+            }
+        }
+    }
+
     TRY_INTO(out->type, optionalString(in, "type"))
 
     TRY_INTO(out->assets, optionalString(in, "assets"))

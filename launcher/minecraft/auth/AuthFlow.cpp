@@ -50,7 +50,9 @@ void AuthFlow::succeed()
 
     // Authenticate with Tesla Cloud using the same Microsoft account and the
     // Minecraft access token that was just obtained. Cloud sync is optional,
-    // so failures here must never block launching the game.
+    // so failures here must never block launching the game. Offline-only
+    // accounts have no Microsoft identity, so there is nothing to re-auth
+    // and no cloud token to issue - cloud stays independently disconnected.
     if (m_data->type != AccountType::MSA || m_data->yggdrasilToken.token.isEmpty() ||
         m_data->minecraftProfile.id.isEmpty()) {
         return;
@@ -61,9 +63,12 @@ void AuthFlow::succeed()
         return;
     }
 
-    // Already signed in to the cloud with this exact Minecraft account.
+    // Already signed in to the cloud with this exact Minecraft account -
+    // unless the backend rejected that session (401), in which case a fresh
+    // cloud token is issued from the just-refreshed Minecraft token.
     auto current = authManager->currentAccount();
-    if (authManager->isMicrosoftAccount() && current && current->msaUuid() == m_data->minecraftProfile.id) {
+    if (authManager->isMicrosoftAccount() && current && current->msaUuid() == m_data->minecraftProfile.id &&
+        !authManager->sessionRejected()) {
         return;
     }
 
@@ -82,6 +87,12 @@ void AuthFlow::succeed()
 void AuthFlow::executeTask()
 {
     changeState(AccountTaskState::STATE_WORKING, tr("Initializing"));
+    if (m_steps.isEmpty()) {
+        // Offline accounts have no network steps; finish immediately without
+        // touching any authentication service.
+        succeed();
+        return;
+    }
     nextStep();
 }
 

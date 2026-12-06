@@ -206,6 +206,7 @@ void ListViewDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
     const QString syncStatus = index.data(InstanceList::SyncStatusRole).toString();
     if (!syncStatus.isEmpty()) {
         const bool synced = index.data(InstanceList::SyncStatusSyncedRole).toBool();
+        const bool syncing = index.data(InstanceList::SyncStatusSyncingRole).toBool();
         QFont statusFont = opt.font;
         statusFont.setPointSizeF(qMax(7.0, opt.font.pointSizeF() - 1.0));
         painter->setFont(statusFont);
@@ -213,7 +214,7 @@ void ListViewDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
         QColor statusColor =
             opt.state & QStyle::State_Selected ? opt.palette.color(cg, QPalette::HighlightedText)
                                                : opt.palette.color(cg, QPalette::Link);
-        if (!synced) {
+        if (!synced && !syncing) {
             statusColor = opt.state & QStyle::State_Selected ? opt.palette.color(cg, QPalette::HighlightedText)
                                                              : opt.palette.color(cg, QPalette::Text);
             statusColor.setAlpha(150);

@@ -247,6 +247,10 @@ class MainWindow : public QMainWindow {
     void onInstanceClosed(const QString& instanceId);
     void updateTeslaSyncStatus();
     bool checkCloudConnectivity();
+    //! Cached result + in-flight guard for the asynchronous connectivity check.
+    bool m_connectivityInFlight = false;
+    bool m_connectivityValue = false;
+    qint64 m_connectivityCheckedAtMs = 0;
     void startAutoSync();
     void syncSelectedInstance();
     void validateSelectedInstance();

@@ -334,10 +334,17 @@ QVariant AccountList::data(const QModelIndex& index, int role) const
                         case AccountType::Offline: {
                             return tr("Offline", "Account type");
                         }
+                        // Offline accounts aren't "Minecraft online" but
+                        // they're ready to play offline; shown separately.
                     }
                     return tr("Unknown", "Account type");
                 }
                 case StatusColumn:
+                    // Offline accounts have no network status; show their
+                    // type-appropriate "Offline" state clearly.
+                    if (account->accountType() == AccountType::Offline) {
+                        return tr("Offline", "Account status");
+                    }
                     return getAccountStatus(account->accountState());
                 default:
                     return QVariant();
@@ -491,6 +498,28 @@ bool AccountList::loadV3(QJsonObject& root)
             }
         } else {
             qWarning() << "Failed to load an account.";
+        }
+    }
+    // Safety net: if no explicit active account was recorded, activate the
+    // first playable Microsoft account. Without a default account the game
+    // would launch in offline mode despite a signed-in Minecraft account.
+    if (!m_defaultAccount && !m_accounts.isEmpty()) {
+        MinecraftAccountPtr fallback;
+        for (const auto& account : m_accounts) {
+            if (!account) {
+                continue;
+            }
+            if (account->accountType() == AccountType::MSA) {
+                fallback = account;
+                break;
+            }
+            if (!fallback) {
+                fallback = account;
+            }
+        }
+        if (fallback) {
+            m_defaultAccount = fallback;
+            qInfo() << "AccountList: no active account recorded; activating" << fallback->profileName();
         }
     }
     endResetModel();

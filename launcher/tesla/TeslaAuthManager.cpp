@@ -19,6 +19,7 @@
 #include "TeslaAuthManager.h"
 #include "TeslaAccount.h"
 #include "TeslaDevice.h"
+#include "TeslaNetwork.h"
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
@@ -44,7 +45,7 @@ TeslaAuthManager::TeslaAuthManager(QObject* parent)
     m_apiBaseUrl = QUrl("https://api.teslalauncher.com");
 
     // Initialize network manager
-    m_networkManager = new QNetworkAccessManager(this);
+    m_networkManager = new TeslaSync::TimeoutNetworkAccessManager(this);
     connect(m_networkManager, &QNetworkAccessManager::finished,
             this, &TeslaAuthManager::onNetworkReplyFinished);
 
@@ -484,6 +485,7 @@ void TeslaAuthManager::handleAuthResponse(QNetworkReply* reply, const QByteArray
     }
 
     m_currentAccount = std::make_shared<TeslaAccount>();
+    m_sessionRejected = false;
     m_currentAccount->setId(QString::number(response["id"].toInt()));
     m_currentAccount->setUuid(response["uuid"].toString());
     m_currentAccount->setEmail(response["email"].toString());

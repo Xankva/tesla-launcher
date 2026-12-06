@@ -320,6 +320,8 @@ class Application : public QApplication {
     std::unique_ptr<ThemeManager> m_themeManager;
     std::unique_ptr<TeslaAuthManager> m_authManager;
     std::unique_ptr<TeslaSyncEngine> m_syncEngine;
+    //! local instance id -> cloud (Tesla) instance id, for add/remove propagation.
+    QHash<QString, QString> m_cloudIdByLocalId;
     std::unique_ptr<TeslaSync::TrayManager> m_trayManager;
     std::unique_ptr<TeslaSync::BackgroundSyncManager> m_backgroundSync;
     std::unique_ptr<::TeslaPlaytimeSync> m_playtimeSync;
@@ -333,6 +335,8 @@ class Application : public QApplication {
     int m_startupSyncOutstanding = 0;
     int m_startupSyncFailures = 0;
     QTimer* m_startupRetryTimer = nullptr;
+    //! Debounces backend refresh of per-instance sync states.
+    bool m_syncStateRefreshScheduled = false;
 
    private:
     //! Concludes the startup synchronization gate (tray status + retry timer).

@@ -53,6 +53,9 @@ class TrayManager : public QObject {
     bool initialize();
     bool available() const { return m_tray != nullptr; }
 
+    //! The underlying tray icon (for hiding on shutdown).
+    class QSystemTrayIcon* tray() const { return m_tray; }
+
     void setCloudStatus(CloudStatus status, const QString& detail = QString());
     void setSyncCounts(int pendingUploads, int pendingDownloads, int conflicts);
 

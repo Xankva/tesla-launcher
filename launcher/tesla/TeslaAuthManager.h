@@ -37,6 +37,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -109,6 +111,13 @@ public:
     // Ensure we have a valid access token (refresh if needed)
     bool ensureValidToken();
 
+    //! True when the backend rejected the stored session (HTTP 401).
+    //! Callers that observe a 401 mark it so the next Minecraft auth can
+    //! transparently re-issue a cloud token instead of reusing a dead one.
+    bool sessionRejected() const { return m_sessionRejected.load(); }
+    void markSessionRejected() { m_sessionRejected = true; }
+    void clearSessionRejected() { m_sessionRejected = false; }
+
     // Public API
     void initialize();
     void login(const QString& email, const QString& password);
@@ -172,6 +181,7 @@ private:
     static TeslaAuthManager* s_instance;
 
     QUrl m_apiBaseUrl;
+    std::atomic<bool> m_sessionRejected{ false };
     QNetworkAccessManager* m_networkManager = nullptr;
 
     AuthState m_state = AuthState::Unauthenticated;

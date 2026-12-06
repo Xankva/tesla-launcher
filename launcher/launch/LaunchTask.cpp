@@ -73,6 +73,9 @@ void LaunchTask::prependStep(shared_qobject_ptr<LaunchStep> step)
 
 void LaunchTask::executeTask()
 {
+    // Offline launching must not require internet or cloud auth. Local file
+    // checks still apply; any network download steps self-skip when offline
+    // assets already exist.
     m_instance->setCrashed(false);
     if (!m_steps.size()) {
         state = LaunchTask::Finished;

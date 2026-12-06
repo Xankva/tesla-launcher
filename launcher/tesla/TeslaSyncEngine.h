@@ -21,6 +21,7 @@
 #include <QObject>
 #include <QString>
 #include <QDateTime>
+#include <QHash>
 #include <QMap>
 #include <QList>
 #include <memory>
@@ -112,6 +113,10 @@ struct SyncPlan {
     qint64 totalBytesUp = 0;
     qint64 totalBytesDown = 0;
 };
+
+//! SHA-256 of a file, reusing knownEntry.checksum when size and modification
+//! time are unchanged (avoids re-reading unchanged modpack files on every sync).
+QString calculateFileHashCached(const QString& filePath, const FileEntry& knownEntry);
 
 struct SyncProgress {
     QString syncId;
@@ -230,12 +235,21 @@ public:
     // Restore snapshot
     bool restoreSnapshot(const QString& teslaInstanceId, int revision);
 
+    //! Soft-delete the cloud copy of an instance (recoverable server-side).
+    //! Called when the local instance is deleted so other devices do not
+    //! re-download it.
+    bool deleteCloudInstance(const QString& teslaInstanceId);
+
     // Delete snapshot
     bool deleteSnapshot(const QString& teslaInstanceId, int revision);
 
     // Per-instance cloud status (used by the instance list UI)
     void refreshInstanceSyncStates();
     bool isInstanceSynced(const QString& teslaInstanceId) const;
+    //! Whether an incremental sync is currently running for this instance.
+    bool isInstanceSyncInFlight(const QString& teslaInstanceId) const;
+    //! Whether any cloud transfer (full or incremental) is currently active.
+    bool isSyncing() const;
     QDateTime instanceLastSyncedAt(const QString& teslaInstanceId) const;
     //! Whether the backend knows about this instance at all.
     bool hasCloudInstance(const QString& teslaInstanceId) const;
@@ -280,8 +294,17 @@ private:
                          const QString& instanceRoot, const TeslaSync::SyncPlan& plan);
     bool runIncrementalSyncWith(const TeslaSync::RequestContext& ctx, const QString& cloudInstanceId,
                                 const QString& localInstanceId, const QString& instanceRoot, const QString& reason);
+    //! Transfer one file; safe to run on parallel worker threads (each passes
+    //! its own context with a thread-local network manager).
+    bool downloadOneFile(const TeslaSync::RequestContext& ctx, const TeslaSync::FileEntry& entry,
+                         const QDir& rootDir, const QString& syncId, QString& errorOut);
+    void uploadOneFile(const TeslaSync::RequestContext& ctx, const TeslaSync::FileEntry& entry,
+                       const QDir& rootDir, const QString& syncId);
     //! Pure filesystem scan (no instance object access; worker-safe).
-    TeslaSync::Manifest generateManifestFromRoot(const QString& instanceRoot, const QString& cloudInstanceId);
+    //! `known` optionally maps relative paths to previously scanned entries:
+    //! unchanged files (same size and mtime) reuse their checksum.
+    TeslaSync::Manifest generateManifestFromRoot(const QString& instanceRoot, const QString& cloudInstanceId,
+                                                 const QHash<QString, TeslaSync::FileEntry>* known = nullptr);
     //! Resumable multipart upload of one large file; returns true when the
     //! backend verified and registered the blob.
     bool uploadBlobMultipart(const TeslaSync::RequestContext& ctx, const QString& filePath,

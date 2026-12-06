@@ -68,6 +68,15 @@
 
 const static int g_GROUP_FILE_FORMAT_VERSION = 1;
 
+static QString cloudInstanceIdFor(MinecraftInstance* instance)
+{
+    if (!instance) {
+        return QString();
+    }
+    const QString cloudId = instance->property("teslaInstanceId").toString();
+    return cloudId.isEmpty() ? instance->id() : cloudId;
+}
+
 InstanceList::InstanceList(SettingsObject* settings, const QStringList& instDirs, QObject* parent)
     : QAbstractListModel(parent), m_globalSettings(settings), m_watcher(new QFileSystemWatcher(this))
 {
@@ -81,12 +90,13 @@ InstanceList::InstanceList(SettingsObject* settings, const QStringList& instDirs
                 [this](const QString& id, bool, const QDateTime&) {
                     const QModelIndex idx = getInstanceIndexById(id);
                     if (idx.isValid()) {
-                        emit dataChanged(idx, idx, { SyncStatusRole, SyncStatusSyncedRole });
+                        emit dataChanged(idx, idx, { SyncStatusRole, SyncStatusSyncedRole, SyncStatusSyncingRole });
                     }
                 });
         connect(syncEngine, &TeslaSyncEngine::instanceSyncStatesRefreshed, this, [this]() {
             if (rowCount() > 0) {
-                emit dataChanged(index(0), index(rowCount() - 1), { SyncStatusRole, SyncStatusSyncedRole });
+                emit dataChanged(index(0), index(rowCount() - 1),
+                                 { SyncStatusRole, SyncStatusSyncedRole, SyncStatusSyncingRole });
             }
         });
     }
@@ -190,12 +200,22 @@ QVariant InstanceList::data(const QModelIndex& index, int role) const
         }
         case SyncStatusRole: {
             auto* syncEngine = APPLICATION->syncEngine();
-            const bool synced = syncEngine && syncEngine->isInstanceSynced(pdata->id());
-            return synced ? tr("Synced") : tr("Not synced");
+            if (!syncEngine) {
+                return tr("Not synced");
+            }
+            const QString cloudId = cloudInstanceIdFor(pdata);
+            if (syncEngine->isInstanceSyncInFlight(cloudId)) {
+                return tr("Syncing…");
+            }
+            return syncEngine->isInstanceSynced(cloudId) ? tr("Synced") : tr("Not synced");
         }
         case SyncStatusSyncedRole: {
             auto* syncEngine = APPLICATION->syncEngine();
-            return syncEngine && syncEngine->isInstanceSynced(pdata->id());
+            return syncEngine && syncEngine->isInstanceSynced(cloudInstanceIdFor(pdata));
+        }
+        case SyncStatusSyncingRole: {
+            auto* syncEngine = APPLICATION->syncEngine();
+            return syncEngine && syncEngine->isInstanceSyncInFlight(cloudInstanceIdFor(pdata));
         }
         case Qt::EditRole:
         case Qt::DisplayRole: {

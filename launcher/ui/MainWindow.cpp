@@ -1697,7 +1697,9 @@ void MainWindow::instanceActivated(QModelIndex index)
     if (!inst)
         return;
 
-    if (APPLICATION->settings()->get("EditInstanceOnDoubleClick").toBool()) {
+    // Keep the always-open-on-double-click preference independent of launching.
+    const bool editOnDoubleClick = APPLICATION->settings()->get("EditInstanceOnDoubleClick").toBool();
+    if (editOnDoubleClick) {
         if (inst->canEdit()) {
             APPLICATION->showInstanceWindow(inst);
         } else {
@@ -1933,7 +1935,12 @@ void MainWindow::onTeslaSyncClicked()
     }
 
     if (m_selectedInstance) {
-        syncSelectedInstance();
+        // "Cloud Sync" means sync with the cloud in both directions: pull
+        // cloud changes AND push local changes. A no-change cycle produces
+        // no revision. Use the same incremental engine as startup.
+        if (auto* syncEngine = APPLICATION->syncEngine()) {
+            syncEngine->syncInstanceIncremental(m_selectedInstance, QStringLiteral("manual-cloud-sync"));
+        }
     } else {
         QMessageBox::information(this, tr("Sync All"),
             tr("Select an instance from the list, then click Cloud Sync to sync it."));
@@ -2016,6 +2023,14 @@ void MainWindow::updateTeslaSyncStatus()
         return;
     }
 
+    // While a sync is running the progress handler owns this label. The
+    // periodic connectivity refresh must not overwrite it, otherwise the
+    // text flickers between "Syncing x/y files" and "Connected".
+    auto* syncEngine = APPLICATION->syncEngine();
+    if (syncEngine && syncEngine->isSyncing()) {
+        return;
+    }
+
     // Check cloud connectivity like TeslaCloudPage does
     bool cloudConnected = checkCloudConnectivity();
 
@@ -2028,59 +2043,59 @@ void MainWindow::updateTeslaSyncStatus()
 
 bool MainWindow::checkCloudConnectivity()
 {
+    // Connectivity must never block: a nested event loop here re-enters
+    // window construction, account-menu setup and other handlers, which
+    // crashed. Use the cached value and refresh asynchronously; a callback
+    // updates the UI once the answer arrives.
+    constexpr qint64 kCacheMs = 10000;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!m_connectivityInFlight && m_connectivityCheckedAtMs > 0 && (nowMs - m_connectivityCheckedAtMs) < kCacheMs) {
+        return m_connectivityValue;
+    }
+
     auto* authManager = APPLICATION->authManager();
-    if (!authManager || !authManager->networkManager()) {
+    if (!authManager || !authManager->networkManager() || !authManager->isAuthenticated()) {
+        m_connectivityCheckedAtMs = nowMs;
+        m_connectivityValue = false;
         return false;
     }
 
-    auto makeRequest = [this, authManager](const QString& accessToken) -> std::pair<int, bool> {
+    const QString accessToken = authManager->accessToken();
+    if (accessToken.isEmpty()) {
+        m_connectivityCheckedAtMs = nowMs;
+        m_connectivityValue = false;
+        return false;
+    }
+
+    if (!m_connectivityInFlight) {
+        m_connectivityInFlight = true;
         QUrl url(authManager->apiBaseUrl().toString() + "/api/v1/auth/me");
         QNetworkRequest request(url);
         request.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+        request.setTransferTimeout(10000);
 
         QNetworkReply* reply = authManager->networkManager()->get(request);
-        if (!reply) {
-            return {0, false};
-        }
-        QEventLoop loop;
-        QTimer timeoutTimer;
-        timeoutTimer.setSingleShot(true);
-        timeoutTimer.setInterval(3000); // 3 second timeout
-
-        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        connect(&timeoutTimer, &QTimer::timeout, &loop, &QEventLoop::quit);
-
-        timeoutTimer.start();
-        loop.exec();
-
-        int status = 0;
-        if (!timeoutTimer.isActive()) {
-            reply->abort();
-            status = 0;
+        if (reply) {
+            QPointer<QNetworkReply> guard(reply);
+            connect(reply, &QNetworkReply::finished, this, [this, guard, reply]() {
+                m_connectivityInFlight = false;
+                if (!guard) {
+                    return;  // destroyed (app shutting down)
+                }
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                reply->deleteLater();
+                m_connectivityValue = (status >= 200 && status < 300);
+                m_connectivityCheckedAtMs = QDateTime::currentMSecsSinceEpoch();
+                // Re-render the status line with the real result; the cache
+                // was just updated, so this does not issue another request.
+                QTimer::singleShot(0, this, &MainWindow::updateTeslaSyncStatus);
+            });
         } else {
-            status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        }
-        reply->deleteLater();
-        return {status, (status >= 200 && status < 300)};
-    };
-
-    QString accessToken = authManager->accessToken();
-    auto [status, connected] = makeRequest(accessToken);
-
-    if (status == 401 && authManager->ensureValidToken()) {
-        QEventLoop loop;
-        QTimer::singleShot(500, &loop, &QEventLoop::quit);
-        loop.exec();
-
-        accessToken = authManager->accessToken();
-        if (!accessToken.isEmpty()) {
-            auto [newStatus, newConnected] = makeRequest(accessToken);
-            status = newStatus;
-            connected = newConnected;
+            m_connectivityInFlight = false;
         }
     }
 
-    return connected;
+    return m_connectivityValue;  // last known state until the check returns
 }
 
 void MainWindow::startAutoSync()

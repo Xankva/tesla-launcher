@@ -91,6 +91,7 @@ private:
     bool m_connectivityCached = false;
     bool m_connectivityValue = false;
     bool m_connectivityInFlight = false;
+    bool m_connectivityRefreshTried = false;
     qint64 m_connectivityCheckedAtMs = 0;
     MinecraftInstance* findInstance(const QString& instanceId) const;
     static QString instanceVersion(MinecraftInstance* instance);

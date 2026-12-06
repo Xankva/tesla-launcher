@@ -485,6 +485,29 @@ void TeslaCloudPage::refreshCloudConnectivity(bool force)
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         reply->deleteLater();
         setCloudConnectivity(status >= 200 && status < 300);
+
+        if (status == 401) {
+            // The stored token was rejected (expired or issued by a different
+            // backend). Remember that so the next Minecraft auth can re-issue
+            // a cloud token; try to refresh once, and log out if the session
+            // is unusable so the UI offers a fresh sign-in.
+            auto* authManager = APPLICATION->authManager();
+            authManager->markSessionRejected();
+            if (!m_connectivityRefreshTried) {
+                m_connectivityRefreshTried = true;
+                authManager->refreshToken();
+                QTimer::singleShot(2000, this, [this]() {
+                    m_connectivityCached = false;
+                    refreshCloudConnectivity(true);
+                });
+                return;
+            }
+            m_connectivityRefreshTried = false;
+            authManager->logout();
+            return;
+        }
+        m_connectivityRefreshTried = false;
+
         // Refresh the labels with the real result (no further request: the
         // cache was just updated).
         updateAuthUI();

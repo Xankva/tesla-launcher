@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QDir>
 #include <QDateTime>
+#include <QFileInfo>
 #include "../launcher/tesla/TeslaSyncEngine.h"
 #include "../launcher/tesla/TeslaConflictResolver.h"
 #include "../launcher/tesla/TeslaValidator.h"
@@ -40,6 +41,7 @@ private slots:
     void testLargeFileHashing();
     void testRenameDetection();
     void testRenameDetectionLocalSide();
+    void testHashCache();
 
 private:
     QTemporaryDir* m_tempDir = nullptr;
@@ -376,6 +378,40 @@ void TeslaSyncEngineTest::testLargeFileHashing()
     QString hash = TeslaSync::calculateFileHash(largeFile);
     QVERIFY(!hash.isEmpty());
     QCOMPARE(hash.length(), 64);
+}
+
+void TeslaSyncEngineTest::testHashCache()
+{
+    const QString path = m_tempDir->path() + "/hashcache.bin";
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("hello world");
+    file.close();
+
+    const QFileInfo info(path);
+    const QString realHash = TeslaSync::calculateFileHash(path);
+    QVERIFY(!realHash.isEmpty());
+
+    TeslaSync::FileEntry known;
+    known.type = TeslaSync::FileType::File;
+    known.size = info.size();
+    known.modifiedAt = info.lastModified().toUTC();
+    known.checksum = realHash;
+
+    // Matching size and mtime: the cached checksum is used verbatim.
+    TeslaSync::FileEntry fake = known;
+    fake.checksum = QStringLiteral("cached-value");
+    QCOMPARE(TeslaSync::calculateFileHashCached(path, fake), QStringLiteral("cached-value"));
+
+    // Stale size: fall back to hashing the file.
+    TeslaSync::FileEntry staleSize = known;
+    staleSize.size += 1;
+    QCOMPARE(TeslaSync::calculateFileHashCached(path, staleSize), realHash);
+
+    // Stale mtime: fall back to hashing the file.
+    TeslaSync::FileEntry staleTime = known;
+    staleTime.modifiedAt = known.modifiedAt.addSecs(-5);
+    QCOMPARE(TeslaSync::calculateFileHashCached(path, staleTime), realHash);
 }
 
 QTEST_MAIN(TeslaSyncEngineTest)
