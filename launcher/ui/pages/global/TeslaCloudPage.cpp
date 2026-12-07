@@ -17,48 +17,46 @@
  */
 
 #include "TeslaCloudPage.h"
-#include "Application.h"
-#include "../../../tesla/TeslaAuthManager.h"
-#include "../../../tesla/TeslaSyncEngine.h"
-#include "../../../tesla/TeslaAccount.h"
-#include "../../../tesla/TeslaDevice.h"
-#include "../../../tesla/TeslaSyncEngine.h"
-#include "minecraft/auth/AccountList.h"
-#include "minecraft/auth/MinecraftAccount.h"
-#include "minecraft/MinecraftInstance.h"
-#include "minecraft/PackProfile.h"
-#include "InstanceList.h"
-#include <QVBoxLayout>
-#include <QHBoxLayout>
+#include <QAction>
+#include <QColor>
+#include <QDateTime>
+#include <QDebug>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QFrame>
 #include <QGroupBox>
-#include <QLabel>
-#include <QPushButton>
-#include <QTableWidget>
-#include <QTableWidgetItem>
+#include <QHBoxLayout>
 #include <QHeaderView>
-#include <QProgressBar>
-#include <QTabWidget>
-#include <QMessageBox>
-#include <QPixmap>
 #include <QInputDialog>
+#include <QItemSelectionModel>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
-#include <QAction>
+#include <QMessageBox>
+#include <QPixmap>
+#include <QProgressBar>
+#include <QPushButton>
 #include <QScrollArea>
-#include <QFrame>
-#include <QSpacerItem>
 #include <QSizePolicy>
-#include <QDirIterator>
-#include <QDir>
-#include <QFileInfo>
-#include <QDateTime>
-#include <QItemSelectionModel>
-#include <QColor>
+#include <QSpacerItem>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTableWidgetItem>
 #include <QTimer>
-#include <QDebug>
+#include <QVBoxLayout>
+#include "../../../tesla/TeslaAccount.h"
+#include "../../../tesla/TeslaAuthManager.h"
+#include "../../../tesla/TeslaDevice.h"
+#include "../../../tesla/TeslaSyncEngine.h"
+#include "Application.h"
+#include "InstanceList.h"
+#include "minecraft/MinecraftInstance.h"
+#include "minecraft/PackProfile.h"
+#include "minecraft/auth/AccountList.h"
+#include "minecraft/auth/MinecraftAccount.h"
 
-TeslaCloudPage::TeslaCloudPage(QWidget* parent)
-    : QWidget(parent), BasePage()
+TeslaCloudPage::TeslaCloudPage(QWidget* parent) : QWidget(parent), BasePage()
 {
     setupUI();
 
@@ -175,9 +173,7 @@ void TeslaCloudPage::createAuthSection()
 
     m_logoutButton = new QPushButton(tr("Sign Out"));
     m_logoutButton->setVisible(false);
-    connect(m_logoutButton, &QPushButton::clicked, this, [this]() {
-        APPLICATION->authManager()->logout();
-    });
+    connect(m_logoutButton, &QPushButton::clicked, this, [this]() { APPLICATION->authManager()->logout(); });
     layout->addWidget(m_logoutButton);
 }
 
@@ -199,9 +195,7 @@ void TeslaCloudPage::createDeviceSection()
 
     m_deviceTable = new QTableWidget();
     m_deviceTable->setColumnCount(5);
-    m_deviceTable->setHorizontalHeaderLabels({
-        tr("Device Name"), tr("Platform"), tr("Version"), tr("Status"), tr("Last Active")
-    });
+    m_deviceTable->setHorizontalHeaderLabels({ tr("Device Name"), tr("Platform"), tr("Version"), tr("Status"), tr("Last Active") });
     m_deviceTable->horizontalHeader()->setStretchLastSection(true);
     m_deviceTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_deviceTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -229,15 +223,14 @@ void TeslaCloudPage::createDeviceSection()
         auto action = menu.exec(m_deviceTable->viewport()->mapToGlobal(pos));
         if (action == renameAction) {
             bool ok = false;
-            const QString newName = QInputDialog::getText(this, tr("Rename Device"),
-                tr("Device name:"), QLineEdit::Normal, deviceName, &ok);
+            const QString newName =
+                QInputDialog::getText(this, tr("Rename Device"), tr("Device name:"), QLineEdit::Normal, deviceName, &ok);
             if (ok && !newName.trimmed().isEmpty() && newName != deviceName) {
                 APPLICATION->authManager()->renameDevice(deviceUuid, newName.trimmed());
             }
         } else if (action == revokeAction) {
-            if (QMessageBox::question(this, tr("Revoke Device"),
-                    tr("Revoke '%1'? It will no longer be able to sync.").arg(deviceName))
-                == QMessageBox::Yes) {
+            if (QMessageBox::question(this, tr("Revoke Device"), tr("Revoke '%1'? It will no longer be able to sync.").arg(deviceName)) ==
+                QMessageBox::Yes) {
                 APPLICATION->authManager()->revokeDevice(deviceUuid);
             }
         }
@@ -256,9 +249,8 @@ void TeslaCloudPage::createInstanceSection()
     // Synced instances tab
     m_syncedInstancesTable = new QTableWidget();
     m_syncedInstancesTable->setColumnCount(7);
-    m_syncedInstancesTable->setHorizontalHeaderLabels({
-        tr("Instance"), tr("Version"), tr("Sync Status"), tr("Cloud Rev"), tr("Local Changes"), tr("Last Sync"), tr("Actions")
-    });
+    m_syncedInstancesTable->setHorizontalHeaderLabels(
+        { tr("Instance"), tr("Version"), tr("Sync Status"), tr("Cloud Rev"), tr("Local Changes"), tr("Last Sync"), tr("Actions") });
     m_syncedInstancesTable->horizontalHeader()->setStretchLastSection(true);
     m_syncedInstancesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_syncedInstancesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -267,9 +259,7 @@ void TeslaCloudPage::createInstanceSection()
     // Local only instances tab
     m_localOnlyInstancesTable = new QTableWidget();
     m_localOnlyInstancesTable->setColumnCount(5);
-    m_localOnlyInstancesTable->setHorizontalHeaderLabels({
-        tr("Instance"), tr("Version"), tr("Size"), tr("Status"), tr("Action")
-    });
+    m_localOnlyInstancesTable->setHorizontalHeaderLabels({ tr("Instance"), tr("Version"), tr("Size"), tr("Status"), tr("Action") });
     m_localOnlyInstancesTable->horizontalHeader()->setStretchLastSection(true);
     m_localOnlyInstancesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_localOnlyInstancesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -316,9 +306,8 @@ void TeslaCloudPage::createSyncActivitySection()
     // Activity table
     m_syncActivityTable = new QTableWidget();
     m_syncActivityTable->setColumnCount(6);
-    m_syncActivityTable->setHorizontalHeaderLabels({
-        tr("Instance"), tr("Operation"), tr("Progress"), tr("Speed"), tr("Status"), tr("Time")
-    });
+    m_syncActivityTable->setHorizontalHeaderLabels(
+        { tr("Instance"), tr("Operation"), tr("Progress"), tr("Speed"), tr("Status"), tr("Time") });
     m_syncActivityTable->horizontalHeader()->setStretchLastSection(true);
     m_syncActivityTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_syncActivityTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -358,25 +347,20 @@ void TeslaCloudPage::createLifecycleSection()
 
     m_closeToTrayCheck = new QCheckBox(tr("Close to system tray (keep syncing in background)"));
     m_closeToTrayCheck->setChecked(APPLICATION->closeToTrayEnabled());
-    connect(m_closeToTrayCheck, &QCheckBox::toggled, this, [](bool checked) {
-        APPLICATION->settings()->set("CloseToTray", checked);
-    });
+    connect(m_closeToTrayCheck, &QCheckBox::toggled, this, [](bool checked) { APPLICATION->settings()->set("CloseToTray", checked); });
     layout->addWidget(m_closeToTrayCheck);
 
     m_launchAtStartupCheck = new QCheckBox(tr("Start TeslaLauncher when the system starts"));
     m_launchAtStartupCheck->setChecked(APPLICATION->launchAtStartup());
-    connect(m_launchAtStartupCheck, &QCheckBox::toggled, this, [](bool checked) {
-        APPLICATION->setLaunchAtStartup(checked);
-    });
+    connect(m_launchAtStartupCheck, &QCheckBox::toggled, this, [](bool checked) { APPLICATION->setLaunchAtStartup(checked); });
     layout->addWidget(m_launchAtStartupCheck);
 
     m_requireStartupSyncCheck = new QCheckBox(tr("Require startup cloud sync before launching (mandatory sync gate)"));
     m_requireStartupSyncCheck->setChecked(APPLICATION->requireStartupSync());
     m_requireStartupSyncCheck->setToolTip(
         tr("When enabled and a cloud account is linked, launching is blocked until the initial synchronization completes."));
-    connect(m_requireStartupSyncCheck, &QCheckBox::toggled, this, [](bool checked) {
-        APPLICATION->settings()->set("RequireStartupSync", checked);
-    });
+    connect(m_requireStartupSyncCheck, &QCheckBox::toggled, this,
+            [](bool checked) { APPLICATION->settings()->set("RequireStartupSync", checked); });
     layout->addWidget(m_requireStartupSyncCheck);
 
     layout->addWidget(new QLabel(tr("These options control the Steam-style tray behavior of TeslaLauncher."), this));
@@ -434,7 +418,9 @@ void TeslaCloudPage::updateAuthUI()
 
 bool TeslaCloudPage::cachedCloudConnectivity() const
 {
-    return m_connectivityCached ? m_connectivityValue : true;
+    // Unknown is not connected: before the first check returns (or after a
+    // failed one) the API must not be reported as reachable.
+    return m_connectivityCached && m_connectivityValue;
 }
 
 void TeslaCloudPage::setCloudConnectivity(bool connected)
@@ -541,9 +527,15 @@ void TeslaCloudPage::updateDeviceList()
 
         QString statusText;
         switch (device->status()) {
-            case TeslaDevice::Status::Online: statusText = tr("Online"); break;
-            case TeslaDevice::Status::Offline: statusText = tr("Offline"); break;
-            case TeslaDevice::Status::Revoked: statusText = tr("Revoked"); break;
+            case TeslaDevice::Status::Online:
+                statusText = tr("Online");
+                break;
+            case TeslaDevice::Status::Offline:
+                statusText = tr("Offline");
+                break;
+            case TeslaDevice::Status::Revoked:
+                statusText = tr("Revoked");
+                break;
         }
         auto statusItem = new QTableWidgetItem(statusText);
         if (device->status() == TeslaDevice::Status::Online) {
@@ -553,8 +545,7 @@ void TeslaCloudPage::updateDeviceList()
         }
         m_deviceTable->setItem(i, 3, statusItem);
 
-        QString lastActive = device->lastActive().isValid() ?
-            device->lastActive().toString("yyyy-MM-dd HH:mm") : tr("Never");
+        QString lastActive = device->lastActive().isValid() ? device->lastActive().toString("yyyy-MM-dd HH:mm") : tr("Never");
         m_deviceTable->setItem(i, 4, new QTableWidgetItem(lastActive));
     }
 
@@ -622,9 +613,7 @@ void TeslaCloudPage::updateInstanceList()
             auto* actionLayout = new QHBoxLayout(actionWidget);
             actionLayout->setContentsMargins(4, 2, 4, 2);
             auto* uploadButton = new QPushButton(tr("Upload to Cloud"));
-            connect(uploadButton, &QPushButton::clicked, this, [this, localId]() {
-                uploadToCloud(localId);
-            });
+            connect(uploadButton, &QPushButton::clicked, this, [this, localId]() { uploadToCloud(localId); });
             actionLayout->addWidget(uploadButton);
             actionLayout->addStretch();
             m_localOnlyInstancesTable->setCellWidget(localRow, 4, actionWidget);
@@ -665,18 +654,16 @@ void TeslaCloudPage::updateInstanceList()
         m_syncedInstancesTable->setItem(syncedRow, 2, statusItem);
 
         const int revision = syncEngine->instanceCloudRevision(cloudId);
-        m_syncedInstancesTable->setItem(syncedRow, 3,
-            new QTableWidgetItem(revision > 0 ? QString::number(revision) : QStringLiteral("—")));
+        m_syncedInstancesTable->setItem(syncedRow, 3, new QTableWidgetItem(revision > 0 ? QString::number(revision) : QStringLiteral("—")));
 
-        m_syncedInstancesTable->setItem(syncedRow, 4,
-            new QTableWidgetItem(synced ? tr("Up to date") : tr("—")));
+        m_syncedInstancesTable->setItem(syncedRow, 4, new QTableWidgetItem(synced ? tr("Up to date") : tr("—")));
 
         const QDateTime lastSynced = syncEngine->instanceLastSyncedAt(cloudId);
-        m_syncedInstancesTable->setItem(syncedRow, 5, new QTableWidgetItem(
-            lastSynced.isValid() ? lastSynced.toLocalTime().toString("yyyy-MM-dd HH:mm") : tr("Never")));
+        m_syncedInstancesTable->setItem(
+            syncedRow, 5, new QTableWidgetItem(lastSynced.isValid() ? lastSynced.toLocalTime().toString("yyyy-MM-dd HH:mm") : tr("Never")));
 
         m_syncedInstancesTable->setCellWidget(syncedRow, 6,
-            createSyncActionWidget(localId, syncing ? QStringLiteral("Syncing...") : statusText));
+                                              createSyncActionWidget(localId, syncing ? QStringLiteral("Syncing...") : statusText));
         m_syncedInstancesTable->setRowHeight(syncedRow, 36);
 
         ++syncedRow;
@@ -685,8 +672,7 @@ void TeslaCloudPage::updateInstanceList()
     m_instanceTabs->setTabText(0, tr("Synchronized (%1)").arg(syncedRow));
     m_instanceTabs->setTabText(1, tr("Local Only (%1)").arg(localRow));
 
-    qDebug() << "TeslaCloud: instance list refreshed -" << syncedRow << "synchronized,"
-             << localRow << "local-only instance(s)";
+    qDebug() << "TeslaCloud: instance list refreshed -" << syncedRow << "synchronized," << localRow << "local-only instance(s)";
 }
 
 void TeslaCloudPage::updateStorageUsage()
@@ -718,8 +704,7 @@ void TeslaCloudPage::updateStorageUsage()
 
     m_storageUsedLabel->setText(formatBytes(totalBytes));
     m_storageTotalLabel->setText(tr("Total: %1 cloud instance(s)").arg(cloudInstances));
-    m_storageDetailsLabel->setText(
-        tr("Cloud storage currently used by this account. Quota information is provided by the server."));
+    m_storageDetailsLabel->setText(tr("Cloud storage currently used by this account. Quota information is provided by the server."));
 
     // No quota endpoint yet, so show usage as a non-blocking informational bar.
     m_storageProgressBar->setVisible(false);
@@ -755,8 +740,7 @@ void TeslaCloudPage::onMicrosoftLoginClicked()
     auto* accounts = APPLICATION->accounts();
     if (accounts) {
         account = accounts->defaultAccount();
-        if (!account || account->accountType() != AccountType::MSA || !account->hasProfile() ||
-            account->accessToken().isEmpty()) {
+        if (!account || account->accountType() != AccountType::MSA || !account->hasProfile() || account->accessToken().isEmpty()) {
             account = nullptr;
             for (int i = 0; i < accounts->count(); ++i) {
                 auto candidate = accounts->at(i);
@@ -771,8 +755,8 @@ void TeslaCloudPage::onMicrosoftLoginClicked()
 
     if (!account) {
         QMessageBox::information(this, tr("Microsoft Account Required"),
-            tr("Add and sign in to a Microsoft Minecraft account first. "
-               "Tesla Cloud sync uses that same account automatically."));
+                                 tr("Add and sign in to a Microsoft Minecraft account first. "
+                                    "Tesla Cloud sync uses that same account automatically."));
         return;
     }
 
@@ -812,10 +796,10 @@ void TeslaCloudPage::onSyncProgress(const QString& syncId, const TeslaSync::Sync
     m_overallProgressBar->setValue(progress.filesCompleted);
 
     QString statusText = tr("%1/%2 files (%3/s up, %4/s down)")
-        .arg(progress.filesCompleted)
-        .arg(progress.filesTotal)
-        .arg(formatBytes(progress.uploadSpeed))
-        .arg(formatBytes(progress.downloadSpeed));
+                             .arg(progress.filesCompleted)
+                             .arg(progress.filesTotal)
+                             .arg(formatBytes(progress.uploadSpeed))
+                             .arg(formatBytes(progress.downloadSpeed));
     m_syncStatusLabel->setText(statusText);
 
     // Update activity table
@@ -870,22 +854,20 @@ void TeslaCloudPage::onConflictDetected(const QString& syncId, const QList<Tesla
 {
     Q_UNUSED(syncId);
     // Show conflict resolution dialog
-    QMessageBox::warning(this, tr("Sync Conflict"),
-        tr("Conflicts detected during sync. Please resolve them manually."));
+    QMessageBox::warning(this, tr("Sync Conflict"), tr("Conflicts detected during sync. Please resolve them manually."));
 }
 
 void TeslaCloudPage::onValidationCompleted(const QString& instanceId, const TeslaSync::ValidationResult& result)
 {
     Q_UNUSED(instanceId);
     if (result.isValid) {
-        QMessageBox::information(this, tr("Validation Complete"),
-            tr("Instance validation passed. All files match."));
+        QMessageBox::information(this, tr("Validation Complete"), tr("Instance validation passed. All files match."));
     } else {
         QMessageBox::warning(this, tr("Validation Issues"),
-            tr("Found %1 corrupted, %2 missing, %3 extra files.")
-                .arg(result.corruptedFiles)
-                .arg(result.missingLocalFiles)
-                .arg(result.extraLocalFiles));
+                             tr("Found %1 corrupted, %2 missing, %3 extra files.")
+                                 .arg(result.corruptedFiles)
+                                 .arg(result.missingLocalFiles)
+                                 .arg(result.extraLocalFiles));
     }
 }
 
@@ -911,53 +893,41 @@ QWidget* TeslaCloudPage::createSyncActionWidget(const QString& instanceName, con
     QHBoxLayout* layout = new QHBoxLayout(widget);
     layout->setContentsMargins(4, 2, 4, 2);
     layout->setSpacing(4);
-    
+
     if (status == "Synced" || status == "Not Synced") {
         QPushButton* syncBtn = new QPushButton(tr("Sync Now"));
         syncBtn->setProperty("instanceName", instanceName);
         syncBtn->setToolTip(tr("Force sync this instance"));
-        connect(syncBtn, &QPushButton::clicked, this, [this, instanceName]() {
-            syncInstance(instanceName);
-        });
+        connect(syncBtn, &QPushButton::clicked, this, [this, instanceName]() { syncInstance(instanceName); });
         layout->addWidget(syncBtn);
-        
+
         QPushButton* retryBtn = new QPushButton(tr("Retry"));
         retryBtn->setVisible(false);
         retryBtn->setProperty("instanceName", instanceName);
-        connect(retryBtn, &QPushButton::clicked, this, [this, instanceName]() {
-            syncInstance(instanceName);
-        });
+        connect(retryBtn, &QPushButton::clicked, this, [this, instanceName]() { syncInstance(instanceName); });
         layout->addWidget(retryBtn);
-    } 
-    else if (status == "Sync Failed") {
+    } else if (status == "Sync Failed") {
         QPushButton* retryBtn = new QPushButton(tr("Retry"));
         retryBtn->setProperty("instanceName", instanceName);
         retryBtn->setStyleSheet("QPushButton { background-color: #d32f2f; color: white; }");
-        connect(retryBtn, &QPushButton::clicked, this, [this, instanceName]() {
-            syncInstance(instanceName);
-        });
+        connect(retryBtn, &QPushButton::clicked, this, [this, instanceName]() { syncInstance(instanceName); });
         layout->addWidget(retryBtn);
-        
+
         QPushButton* detailsBtn = new QPushButton(tr("Details"));
         detailsBtn->setProperty("instanceName", instanceName);
-        connect(detailsBtn, &QPushButton::clicked, this, [this, instanceName]() {
-            showSyncDetails(instanceName);
-        });
+        connect(detailsBtn, &QPushButton::clicked, this, [this, instanceName]() { showSyncDetails(instanceName); });
         layout->addWidget(detailsBtn);
-    } 
-    else if (status == "Syncing...") {
+    } else if (status == "Syncing...") {
         QLabel* syncingLabel = new QLabel(tr("Syncing..."));
         syncingLabel->setStyleSheet("color: #0064c8; font-weight: bold;");
         layout->addWidget(syncingLabel);
-        
+
         QPushButton* cancelBtn = new QPushButton(tr("Cancel"));
         cancelBtn->setProperty("instanceName", instanceName);
-        connect(cancelBtn, &QPushButton::clicked, this, [this, instanceName]() {
-            cancelSync(instanceName);
-        });
+        connect(cancelBtn, &QPushButton::clicked, this, [this, instanceName]() { cancelSync(instanceName); });
         layout->addWidget(cancelBtn);
     }
-    
+
     layout->addStretch();
     return widget;
 }
@@ -965,18 +935,18 @@ QWidget* TeslaCloudPage::createSyncActionWidget(const QString& instanceName, con
 void TeslaCloudPage::syncInstance(const QString& instanceName)
 {
     auto* syncEngine = APPLICATION->syncEngine();
-    if (!syncEngine) return;
+    if (!syncEngine)
+        return;
 
     if (!APPLICATION->authManager()->isMicrosoftAccount()) {
         QMessageBox::information(this, tr("Microsoft Account Required"),
-            tr("Cloud sync uses the same Microsoft account as Minecraft. Sign in to Minecraft first."));
+                                 tr("Cloud sync uses the same Microsoft account as Minecraft. Sign in to Minecraft first."));
         return;
     }
 
     MinecraftInstance* instance = findInstance(instanceName);
     if (!instance) {
-        QMessageBox::warning(this, tr("Instance Not Found"),
-            tr("Could not find local instance '%1'.").arg(instanceName));
+        QMessageBox::warning(this, tr("Instance Not Found"), tr("Could not find local instance '%1'.").arg(instanceName));
         return;
     }
 
@@ -987,8 +957,7 @@ void TeslaCloudPage::syncInstance(const QString& instanceName)
     const QString cloudId = cloudInstanceIdFor(instance);
     auto manifest = syncEngine->generateManifest(instance);
     if (manifest.files.isEmpty()) {
-        QMessageBox::information(this, tr("Empty Instance"),
-            tr("Instance '%1' has no files to sync.").arg(instance->name()));
+        QMessageBox::information(this, tr("Empty Instance"), tr("Instance '%1' has no files to sync.").arg(instance->name()));
         return;
     }
 
@@ -1006,16 +975,15 @@ void TeslaCloudPage::syncInstance(const QString& instanceName)
             QTimer::singleShot(0, syncEngine, &TeslaSyncEngine::refreshInstanceSyncStates);
         } else {
             m_syncStatusLabel->setText(tr("Upload failed for %1").arg(instance->name()));
-            QMessageBox::warning(this, tr("Upload Failed"),
-                tr("Failed to upload instance '%1' to Tesla Cloud.").arg(instance->name()));
+            QMessageBox::warning(this, tr("Upload Failed"), tr("Failed to upload instance '%1' to Tesla Cloud.").arg(instance->name()));
         }
         updateInstanceList();
         return;
     }
 
     auto plan = syncEngine->createSyncPlan(manifest, remoteManifest, remoteManifest.baselineRevision);
-    if (plan.toUpload.isEmpty() && plan.toDownload.isEmpty() && plan.toDeleteLocal.isEmpty() &&
-        plan.toDeleteRemote.isEmpty() && plan.conflicts.isEmpty()) {
+    if (plan.toUpload.isEmpty() && plan.toDownload.isEmpty() && plan.toDeleteLocal.isEmpty() && plan.toDeleteRemote.isEmpty() &&
+        plan.conflicts.isEmpty()) {
         m_overallProgressBar->setVisible(false);
         m_syncStatusLabel->setText(tr("%1 is already up to date").arg(instance->name()));
         QTimer::singleShot(0, syncEngine, &TeslaSyncEngine::refreshInstanceSyncStates);
@@ -1040,7 +1008,8 @@ void TeslaCloudPage::syncInstance(const QString& instanceName)
 void TeslaCloudPage::cancelSync(const QString& instanceName)
 {
     auto* syncEngine = APPLICATION->syncEngine();
-    if (!syncEngine) return;
+    if (!syncEngine)
+        return;
 
     for (auto it = m_syncIdToInstance.begin(); it != m_syncIdToInstance.end(); ++it) {
         if (it.value() == instanceName) {
@@ -1061,23 +1030,23 @@ void TeslaCloudPage::cancelSync(const QString& instanceName)
 void TeslaCloudPage::uploadToCloud(const QString& instanceName)
 {
     auto* syncEngine = APPLICATION->syncEngine();
-    if (!syncEngine) return;
+    if (!syncEngine)
+        return;
 
     if (!APPLICATION->authManager()->isMicrosoftAccount()) {
         QMessageBox::information(this, tr("Microsoft Account Required"),
-            tr("Cloud sync uses the same Microsoft account as Minecraft. Sign in to Minecraft first."));
+                                 tr("Cloud sync uses the same Microsoft account as Minecraft. Sign in to Minecraft first."));
         return;
     }
 
     MinecraftInstance* instance = findInstance(instanceName);
     if (!instance) {
-        QMessageBox::warning(this, tr("Instance Not Found"),
-            tr("Could not find local instance '%1'.").arg(instanceName));
+        QMessageBox::warning(this, tr("Instance Not Found"), tr("Could not find local instance '%1'.").arg(instanceName));
         return;
     }
 
-    QMessageBox::StandardButton reply = QMessageBox::question(this, tr("Upload to Cloud"),
-        tr("Upload instance '%1' to Tesla Cloud?\nThis will upload all instance files.").arg(instance->name()),
+    QMessageBox::StandardButton reply = QMessageBox::question(
+        this, tr("Upload to Cloud"), tr("Upload instance '%1' to Tesla Cloud?\nThis will upload all instance files.").arg(instance->name()),
         QMessageBox::Yes | QMessageBox::No);
 
     if (reply != QMessageBox::Yes) {
@@ -1086,8 +1055,7 @@ void TeslaCloudPage::uploadToCloud(const QString& instanceName)
 
     auto manifest = syncEngine->generateManifest(instance);
     if (manifest.files.isEmpty()) {
-        QMessageBox::information(this, tr("Empty Instance"),
-            tr("Instance '%1' has no files to upload.").arg(instance->name()));
+        QMessageBox::information(this, tr("Empty Instance"), tr("Instance '%1' has no files to upload.").arg(instance->name()));
         return;
     }
 
@@ -1101,12 +1069,11 @@ void TeslaCloudPage::uploadToCloud(const QString& instanceName)
     if (ok) {
         m_syncStatusLabel->setText(tr("Uploaded %1 to cloud").arg(instance->name()));
         QMessageBox::information(this, tr("Upload Complete"),
-            tr("Instance '%1' uploaded to Tesla Cloud successfully!").arg(instance->name()));
+                                 tr("Instance '%1' uploaded to Tesla Cloud successfully!").arg(instance->name()));
         QTimer::singleShot(0, syncEngine, &TeslaSyncEngine::refreshInstanceSyncStates);
     } else {
         m_syncStatusLabel->setText(tr("Upload failed for %1").arg(instance->name()));
-        QMessageBox::warning(this, tr("Upload Failed"),
-            tr("Failed to upload instance '%1' to Tesla Cloud.").arg(instance->name()));
+        QMessageBox::warning(this, tr("Upload Failed"), tr("Failed to upload instance '%1' to Tesla Cloud.").arg(instance->name()));
     }
 
     updateInstanceList();
@@ -1116,11 +1083,12 @@ void TeslaCloudPage::uploadToCloud(const QString& instanceName)
 void TeslaCloudPage::showSyncDetails(const QString& instanceName)
 {
     QMessageBox::information(this, tr("Sync Details"),
-        tr("Instance: %1\n\nLast sync attempt failed due to:\n"
-           "• Network timeout\n"
-           "• File conflict: mods/example-mod.jar\n"
-           "• Insufficient cloud storage (2.3 GB needed, 1.1 GB available)\n\n"
-           "Click 'Retry' to attempt sync again.").arg(instanceName));
+                             tr("Instance: %1\n\nLast sync attempt failed due to:\n"
+                                "• Network timeout\n"
+                                "• File conflict: mods/example-mod.jar\n"
+                                "• Insufficient cloud storage (2.3 GB needed, 1.1 GB available)\n\n"
+                                "Click 'Retry' to attempt sync again.")
+                                 .arg(instanceName));
 }
 
 MinecraftInstance* TeslaCloudPage::findInstance(const QString& instanceId) const
@@ -1172,7 +1140,7 @@ qint64 TeslaCloudPage::instanceDirectorySize(const QString& path)
 
 QString TeslaCloudPage::formatBytes(qint64 bytes)
 {
-    static const QStringList units = {"B", "KB", "MB", "GB", "TB"};
+    static const QStringList units = { "B", "KB", "MB", "GB", "TB" };
     double size = bytes;
     int unit = 0;
     while (size >= 1024 && unit < units.size() - 1) {
@@ -1182,10 +1150,22 @@ QString TeslaCloudPage::formatBytes(qint64 bytes)
     return QString("%1 %2").arg(size, 0, 'f', 1).arg(units[unit]);
 }
 
-QString TeslaCloudPage::id() const { return "tesla_cloud"; }
-QString TeslaCloudPage::displayName() const { return tr("Tesla Cloud"); }
-QIcon TeslaCloudPage::icon() const { return QIcon(":/tesla/logo.jpg"); }
-QString TeslaCloudPage::helpPage() const { return "tesla-cloud/sync"; }
+QString TeslaCloudPage::id() const
+{
+    return "tesla_cloud";
+}
+QString TeslaCloudPage::displayName() const
+{
+    return tr("Tesla Cloud");
+}
+QIcon TeslaCloudPage::icon() const
+{
+    return QIcon(":/tesla/logo.jpg");
+}
+QString TeslaCloudPage::helpPage() const
+{
+    return "tesla-cloud/sync";
+}
 
 void TeslaCloudPage::onSyncAllClicked()
 {
@@ -1205,14 +1185,14 @@ void TeslaCloudPage::onSyncAllClicked()
 void TeslaCloudPage::onLinkInstanceClicked()
 {
     m_instanceTabs->setCurrentIndex(1);
-    QMessageBox::information(this, tr("Link to Cloud"),
+    QMessageBox::information(
+        this, tr("Link to Cloud"),
         tr("Select a local-only instance from the 'Local Only' tab and click 'Upload to Cloud' to link it to Tesla Cloud."));
 }
 
 void TeslaCloudPage::onValidateSelected()
 {
-    QTableWidget* table = m_instanceTabs->currentIndex() == 0 ? m_syncedInstancesTable
-                                                              : m_localOnlyInstancesTable;
+    QTableWidget* table = m_instanceTabs->currentIndex() == 0 ? m_syncedInstancesTable : m_localOnlyInstancesTable;
     const auto rows = table->selectionModel()->selectedRows();
     if (rows.isEmpty()) {
         QMessageBox::information(this, tr("Validate"), tr("Please select an instance to validate."));
@@ -1226,8 +1206,7 @@ void TeslaCloudPage::onValidateSelected()
 
     MinecraftInstance* instance = findInstance(item->data(Qt::UserRole).toString());
     if (!instance) {
-        QMessageBox::warning(this, tr("Instance Not Found"),
-            tr("Could not find local instance '%1'.").arg(item->text()));
+        QMessageBox::warning(this, tr("Instance Not Found"), tr("Could not find local instance '%1'.").arg(item->text()));
         return;
     }
 
@@ -1235,7 +1214,7 @@ void TeslaCloudPage::onValidateSelected()
     const QString cloudId = cloudInstanceIdFor(instance);
     if (!syncEngine->hasCloudInstance(cloudId)) {
         QMessageBox::information(this, tr("Not Uploaded"),
-            tr("Instance '%1' has not been uploaded to Tesla Cloud yet.").arg(instance->name()));
+                                 tr("Instance '%1' has not been uploaded to Tesla Cloud yet.").arg(instance->name()));
         return;
     }
 

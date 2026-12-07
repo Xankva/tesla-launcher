@@ -473,6 +473,15 @@ void TeslaSyncEngine::refreshInstanceSyncStates()
 
     if (status < 200 || status >= 300) {
         qWarning() << "Failed to refresh cloud instance states:" << status << data;
+        // The backend could not confirm any state: drop the stale "synced"
+        // flags instead of claiming instances are in sync while offline.
+        {
+            QMutexLocker lock(&d->stateMutex);
+            for (auto& state : d->instanceSyncStates) {
+                state.synced = false;
+            }
+        }
+        emit instanceSyncStatesRefreshed();
         return;
     }
 
@@ -2258,6 +2267,11 @@ bool TeslaSyncEngine::syncInstanceIncremental(MinecraftInstance* instance, const
                 if (it != d->activeIncrementalSyncs.end() && it->token == syncToken) {
                     d->activeIncrementalSyncs.erase(it);
                 }
+                // A failed cycle must not leave the instance advertised as
+                // synced from an older successful run.
+                if (!ok) {
+                    d->instanceSyncStates[localId].synced = false;
+                }
             }
             // Always notify after the in-flight flag is cleared so the list
             // swaps "Syncing…" for the final state (success or failure).
@@ -2307,6 +2321,9 @@ bool TeslaSyncEngine::syncInstanceIncrementalBlocking(MinecraftInstance* instanc
         const auto it = d->activeIncrementalSyncs.find(cloudId);
         if (it != d->activeIncrementalSyncs.end() && it->token == syncToken) {
             d->activeIncrementalSyncs.erase(it);
+        }
+        if (!ok) {
+            d->instanceSyncStates[localId].synced = false;
         }
     }
     emit instanceSyncStateChanged(localId, isInstanceSynced(cloudId), QDateTime());

@@ -18,8 +18,8 @@
 
 #pragma once
 
-#include <QObject>
 #include <QHash>
+#include <QObject>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -62,6 +62,9 @@ class BackgroundSyncManager : public QObject {
 
     //! Queue a full push+pull cycle for one instance (manual sync).
     void syncInstanceNow(const QString& localInstanceId);
+    //! Priority push after the game exited: bypasses the running-instance
+    //! guard and is dispatched before ordinary watcher work.
+    void syncInstanceAfterExit(const QString& localInstanceId);
     //! Queue a cycle for every registered instance.
     void syncAllNow();
 
@@ -81,8 +84,7 @@ class BackgroundSyncManager : public QObject {
     void onRescanTimer();
     void onRetryTimer();
     void onProcessWatchQueue();
-    void onInstanceSyncFinished(const QString& localInstanceId, const QString& cloudInstanceId, bool ok,
-                                const QString& error);
+    void onInstanceSyncFinished(const QString& localInstanceId, const QString& cloudInstanceId, bool ok, const QString& error);
 
    private:
     struct InstanceWatch {
@@ -99,13 +101,13 @@ class BackgroundSyncManager : public QObject {
     TeslaSyncEngine* m_engine = nullptr;
 
     QFileSystemWatcher* m_watcher = nullptr;
-    QHash<QString, InstanceWatch> m_watches;      // root path -> watch info
-    QHash<QString, QString> m_instanceByRoot;     // root path -> local instance id
+    QHash<QString, InstanceWatch> m_watches;   // root path -> watch info
+    QHash<QString, QString> m_instanceByRoot;  // root path -> local instance id
 
-    QTimer m_rescanTimer;       // periodic full scans
-    QTimer m_retryTimer;        // retry/backoff for failed syncs
-    QTimer m_debounceTimer;     // coalesces watcher bursts
-    QTimer m_queueTimer;        // dispatches scheduled syncs
+    QTimer m_rescanTimer;    // periodic full scans
+    QTimer m_retryTimer;     // retry/backoff for failed syncs
+    QTimer m_debounceTimer;  // coalesces watcher bursts
+    QTimer m_queueTimer;     // dispatches scheduled syncs
 
     QHash<QString, QPair<QString, qint64>> m_scheduled;  // local id -> (reason, due epoch ms)
     QSet<QString> m_pendingSyncs;                        // local ids currently queued/running

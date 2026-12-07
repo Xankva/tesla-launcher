@@ -121,8 +121,8 @@
 #include "minecraft/mod/TexturePackFolderModel.h"
 #include "minecraft/mod/tasks/LocalResourceParse.h"
 
-#include "tesla/TeslaAuthManager.h"
 #include "tesla/TeslaAccount.h"
+#include "tesla/TeslaAuthManager.h"
 #include "tesla/TeslaSyncEngine.h"
 #include "tesla/TrayManager.h"
 
@@ -1929,8 +1929,8 @@ void MainWindow::onTeslaSyncClicked()
 {
     if (!APPLICATION->authManager()->isMicrosoftAccount()) {
         QMessageBox::information(this, tr("Microsoft Account Required"),
-            tr("Cloud sync uses the same Microsoft account as Minecraft.\n\n"
-               "Open the Cloud page and click \"Use my Minecraft account\", then try again."));
+                                 tr("Cloud sync uses the same Microsoft account as Minecraft.\n\n"
+                                    "Open the Cloud page and click \"Use my Minecraft account\", then try again."));
         return;
     }
 
@@ -1942,8 +1942,7 @@ void MainWindow::onTeslaSyncClicked()
             syncEngine->syncInstanceIncremental(m_selectedInstance, QStringLiteral("manual-cloud-sync"));
         }
     } else {
-        QMessageBox::information(this, tr("Sync All"),
-            tr("Select an instance from the list, then click Cloud Sync to sync it."));
+        QMessageBox::information(this, tr("Sync All"), tr("Select an instance from the list, then click Cloud Sync to sync it."));
     }
 }
 
@@ -1952,9 +1951,8 @@ void MainWindow::onTeslaSyncProgress(const QString& syncId, const TeslaSync::Syn
     Q_UNUSED(syncId);
 
     if (progress.status == TeslaSync::SyncStatus::Running) {
-        m_teslaSyncStatusAction->setText(tr("Cloud: Syncing %1/%2 files")
-            .arg(progress.filesCompleted)
-            .arg(progress.filesTotal > 0 ? progress.filesTotal : 0));
+        m_teslaSyncStatusAction->setText(
+            tr("Cloud: Syncing %1/%2 files").arg(progress.filesCompleted).arg(progress.filesTotal > 0 ? progress.filesTotal : 0));
         m_teslaSyncStatusAction->setEnabled(true);
     } else if (progress.status == TeslaSync::SyncStatus::Completed) {
         m_teslaSyncStatusAction->setText(tr("Cloud: Synced"));
@@ -2033,6 +2031,12 @@ void MainWindow::updateTeslaSyncStatus()
 
     // Check cloud connectivity like TeslaCloudPage does
     bool cloudConnected = checkCloudConnectivity();
+
+    // Keep the tray menu honest too: it used to keep showing "Cloud:
+    // Connected" from the last startup sync even when the API is unreachable.
+    if (auto* tray = APPLICATION->trayManager()) {
+        tray->setCloudStatus(cloudConnected ? TeslaSync::CloudStatus::Connected : TeslaSync::CloudStatus::Disconnected);
+    }
 
     if (cloudConnected) {
         m_teslaSyncStatusAction->setText(tr("Connected"));
@@ -2134,15 +2138,14 @@ void MainWindow::startAutoSync()
 void MainWindow::syncSelectedInstance()
 {
     if (!m_selectedInstance) {
-        QMessageBox::warning(this, tr("No instance selected"),
-            tr("Please select an instance from the list first."));
+        QMessageBox::warning(this, tr("No instance selected"), tr("Please select an instance from the list first."));
         return;
     }
 
     if (!APPLICATION->authManager()->isMicrosoftAccount()) {
         QMessageBox::information(this, tr("Microsoft Account Required"),
-            tr("Cloud sync uses the same Microsoft account as Minecraft.\n\n"
-               "Open the Cloud page and click \"Use my Minecraft account\", then try again."));
+                                 tr("Cloud sync uses the same Microsoft account as Minecraft.\n\n"
+                                    "Open the Cloud page and click \"Use my Minecraft account\", then try again."));
         return;
     }
 
@@ -2150,8 +2153,7 @@ void MainWindow::syncSelectedInstance()
     auto manifest = syncEngine->generateManifest(m_selectedInstance);
 
     if (manifest.files.isEmpty()) {
-        QMessageBox::information(this, tr("Empty Instance"),
-            tr("The selected instance has no files to sync."));
+        QMessageBox::information(this, tr("Empty Instance"), tr("The selected instance has no files to sync."));
         return;
     }
 
@@ -2163,10 +2165,10 @@ void MainWindow::syncSelectedInstance()
         bool ok = syncEngine->uploadManifest(manifest, m_selectedInstance);
         if (ok) {
             QMessageBox::information(this, tr("Upload Complete"),
-                tr("Instance '%1' uploaded to Tesla Cloud successfully.").arg(m_selectedInstance->name()));
+                                     tr("Instance '%1' uploaded to Tesla Cloud successfully.").arg(m_selectedInstance->name()));
         } else {
             QMessageBox::warning(this, tr("Upload Failed"),
-                tr("Failed to upload instance '%1' to Tesla Cloud.").arg(m_selectedInstance->name()));
+                                 tr("Failed to upload instance '%1' to Tesla Cloud.").arg(m_selectedInstance->name()));
         }
         return;
     }
@@ -2177,13 +2179,13 @@ void MainWindow::syncSelectedInstance()
     // Warn if upload is not complete
     if (!plan.toUpload.isEmpty() && plan.toDownload.isEmpty()) {
         QMessageBox::StandardButton reply = QMessageBox::question(this, tr("Incomplete Upload"),
-            tr("Instance '%1' has %2 file(s) to upload to cloud (%3 bytes).\n"
-               "No files to download from cloud.\n\n"
-               "Do you want to proceed with the upload?")
-                .arg(m_selectedInstance->name())
-                .arg(plan.toUpload.size())
-                .arg(plan.totalBytesUp),
-            QMessageBox::Yes | QMessageBox::No);
+                                                                  tr("Instance '%1' has %2 file(s) to upload to cloud (%3 bytes).\n"
+                                                                     "No files to download from cloud.\n\n"
+                                                                     "Do you want to proceed with the upload?")
+                                                                      .arg(m_selectedInstance->name())
+                                                                      .arg(plan.toUpload.size())
+                                                                      .arg(plan.totalBytesUp),
+                                                                  QMessageBox::Yes | QMessageBox::No);
         if (reply == QMessageBox::No) {
             return;
         }
@@ -2199,8 +2201,7 @@ void MainWindow::syncSelectedInstance()
 void MainWindow::validateSelectedInstance()
 {
     if (!m_selectedInstance) {
-        QMessageBox::warning(this, tr("No instance selected"),
-            tr("Please select an instance from the list first."));
+        QMessageBox::warning(this, tr("No instance selected"), tr("Please select an instance from the list first."));
         return;
     }
 

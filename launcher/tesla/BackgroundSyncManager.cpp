@@ -18,13 +18,13 @@
 
 #include "BackgroundSyncManager.h"
 
+#include "../BaseInstance.h"
+#include "../FileSystem.h"
+#include "../InstanceList.h"
+#include "../minecraft/MinecraftInstance.h"
 #include "Application.h"
 #include "TeslaAuthManager.h"
 #include "TeslaSyncEngine.h"
-#include "../BaseInstance.h"
-#include "../FileSystem.h"
-#include "../minecraft/MinecraftInstance.h"
-#include "../InstanceList.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -37,9 +37,9 @@
 namespace TeslaSync {
 
 namespace {
-constexpr int kRescanIntervalMs = 10 * 60 * 1000;    // 10 minutes safety net
-constexpr int kRetryIntervalMs = 2 * 60 * 1000;      // 2 minutes backoff retry
-constexpr int kDebounceIntervalMs = 1500;            // coalesce watcher bursts
+constexpr int kRescanIntervalMs = 10 * 60 * 1000;  // 10 minutes safety net
+constexpr int kRetryIntervalMs = 2 * 60 * 1000;    // 2 minutes backoff retry
+constexpr int kDebounceIntervalMs = 1500;          // coalesce watcher bursts
 constexpr int kMaxFailedOnceRetries = 3;
 }  // namespace
 
@@ -68,8 +68,10 @@ BackgroundSyncManager::BackgroundSyncManager(TeslaAuthManager* auth, TeslaSyncEn
     }
 }
 
-void BackgroundSyncManager::onInstanceSyncFinished(const QString& localInstanceId, const QString& cloudInstanceId,
-                                                   bool ok, const QString& error)
+void BackgroundSyncManager::onInstanceSyncFinished(const QString& localInstanceId,
+                                                   const QString& cloudInstanceId,
+                                                   bool ok,
+                                                   const QString& error)
 {
     Q_UNUSED(cloudInstanceId);
     if (localInstanceId.isEmpty() || !m_pendingSyncs.contains(localInstanceId)) {
@@ -174,6 +176,13 @@ void BackgroundSyncManager::setInstanceRunning(const QString& localInstanceId, b
 void BackgroundSyncManager::syncInstanceNow(const QString& localInstanceId)
 {
     scheduleInstance(localInstanceId, QStringLiteral("manual"));
+}
+
+void BackgroundSyncManager::syncInstanceAfterExit(const QString& localInstanceId)
+{
+    // "post-exit" is the only reason allowed past the running-instance guard,
+    // so the world data changed during the session is pushed immediately.
+    scheduleInstance(localInstanceId, QStringLiteral("post-exit"));
 }
 
 void BackgroundSyncManager::syncAllNow()

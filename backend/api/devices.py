@@ -41,12 +41,6 @@ def _effective_device_status(device: Device) -> DeviceStatus:
     return DeviceStatus.ONLINE if (now - last_active) <= timedelta(minutes=2) else DeviceStatus.OFFLINE
 
 
-def _device_response(device: Device) -> DeviceResponse:
-    resp = DeviceResponse.model_validate(device)
-    resp.status = _effective_device_status(device)
-    return resp
-
-
 # Pydantic models
 class DeviceRegisterRequest(BaseModel):
     name: str
@@ -107,6 +101,12 @@ class DeviceResponse(BaseModel):
 class DeviceListResponse(BaseModel):
     devices: List[DeviceResponse]
     total: int
+
+
+def _device_response(device: Device) -> DeviceResponse:
+    resp = DeviceResponse.model_validate(device)
+    resp.status = _effective_device_status(device)
+    return resp
 
 
 # API Endpoints

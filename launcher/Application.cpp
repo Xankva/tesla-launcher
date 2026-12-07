@@ -1217,7 +1217,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         if (m_backgroundSync) {
             m_backgroundSync->setInstanceRunning(instanceId, false);
             // Priority post-exit pass: rescan and push world data first.
-            m_backgroundSync->syncInstanceNow(instanceId);
+            m_backgroundSync->syncInstanceAfterExit(instanceId);
         }
         if (m_playtimeSync) {
             m_playtimeSync->endActiveSession(instanceId);
