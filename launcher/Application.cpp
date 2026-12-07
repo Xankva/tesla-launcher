@@ -729,7 +729,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         m_settings->registerSetting("NumberOfConcurrentDownloads", 6);
         m_settings->registerSetting("NetworkRetryLimit", 2);
         m_settings->registerSetting("RequestTimeout", 15);
-        m_settings->registerSetting("TeslaCloudApiUrl", QUrl("https://api.teslalauncher.com"));
+        m_settings->registerSetting("TeslaCloudApiUrl", QUrl("https://teslalauncher-api.onrender.com"));
         m_settings->registerSetting("CloseToTray", true);
         m_settings->registerSetting("RequireStartupSync", true);
         m_settings->registerSetting("LaunchAtStartup", false);

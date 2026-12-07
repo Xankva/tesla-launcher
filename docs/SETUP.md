@@ -58,7 +58,7 @@ openssl rand -base64 32                                          # DB / MinIO pa
 ## Connecting the launcher to a backend
 
 1. Launch TeslaLauncher → Settings → **Tesla Cloud**.
-2. Set the API URL (default `https://api.teslalauncher.com`; for development `http://127.0.0.1:8000`).
+2. Set the API URL (default `https://teslalauncher-api.onrender.com`; for development `http://127.0.0.1:8000`).
 3. Sign in with your Microsoft/Minecraft account (the same one you play with). The launcher obtains cloud credentials automatically after Minecraft authentication.
 4. Instances appear in the Cloud page with sync state; the tray icon exposes *Synchronize now* and *Exit (wait for uploads)*.
 

@@ -42,7 +42,7 @@ TeslaAuthManager::TeslaAuthManager(QObject* parent)
     s_instance = this;
 
     // Set default API URL (can be overridden)
-    m_apiBaseUrl = QUrl("https://api.teslalauncher.com");
+    m_apiBaseUrl = QUrl("https://teslalauncher-api.onrender.com");
 
     // Initialize network manager
     m_networkManager = new TeslaSync::TimeoutNetworkAccessManager(this);

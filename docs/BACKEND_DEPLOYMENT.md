@@ -83,34 +83,17 @@ MINIO_ROOT_PASSWORD=$(openssl rand -base64 32)
 JWT_SECRET=$(openssl rand -base64 64)
 
 # Domain
-DOMAIN=api.teslalauncher.com
+DOMAIN=teslalauncher-api.onrender.com
 EOF
 ```
 
 ### 3. SSL Certificates
 
-#### Option A: Let's Encrypt (Recommended)
-```bash
-sudo apt install certbot
-sudo certbot certonly --standalone -d api.teslalauncher.com
-sudo cp /etc/letsencrypt/live/api.teslalauncher.com/fullchain.pem certs/
-sudo cp /etc/letsencrypt/live/api.teslalauncher.com/privkey.pem certs/
-sudo chown $USER:$USER certs/*
-```
-
-#### Option B: Custom Certificates
-```bash
-mkdir -p certs
-cp your_cert.pem certs/fullchain.pem
-cp your_key.pem certs/privkey.pem
-```
+If you terminate TLS yourself (not using a provider like Render), use your certificate files under `docker/certs/` as before. For a Render-hosted backend, TLS is handled by Render; in that case you normally do not need Let’s Encrypt on your own server for that hostname.
 
 ### 4. Nginx Configuration
 
-Edit `docker/nginx.conf` with your domain:
-```nginx
-server_name api.teslalauncher.com;
-```
+If you run nginx in front of the API, set `server_name` to your public API hostname (for example `teslalauncher-api.onrender.com` only if nginx is on that origin; often Render gives you the hostname and you proxy accordingly).
 
 ### 5. Database Initialization
 
@@ -138,7 +121,7 @@ docker-compose up -d
 docker-compose ps
 
 # Test API
-curl https://api.teslalauncher.com/health
+curl https://teslalauncher-api.onrender.com/health
 
 # Check logs
 docker-compose logs -f api
@@ -166,7 +149,7 @@ docker-compose logs -f api
 ### Health Checks
 ```bash
 # API health
-curl https://api.teslalauncher.com/health
+curl https://teslalauncher-api.onrender.com/health
 
 # Database
 docker-compose exec postgres pg_isready -U teslalauncher
