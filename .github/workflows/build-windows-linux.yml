@@ -1,8 +1,9 @@
 name: Build (Linux + Windows)
 
 # Fork-friendly build verification: compiles TeslaLauncher on Linux and
-# Windows (MSVC) and uploads the launcher binaries. No packaging/signing and
-# no secrets are required. The upstream release pipeline lives in build.yml.
+# Windows (MSVC) and uploads a self-contained install tree (executable plus
+# required Qt and vcpkg runtime libraries). No packaging/signing and no
+# secrets are required. The upstream release pipeline lives in build.yml.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -123,15 +124,23 @@ jobs:
         run: |
           cmake --build --preset default --config "$BUILD_TYPE"
 
+      # Running the raw .exe alone does not work on Windows: the Qt DLLs and
+      # plugins (Qt6Core/Widgets/Network/NetworkAuth/Sql/Xml, platforms,
+      # styles, imageformats, ...) plus the vcpkg runtime DLLs have to sit
+      # next to it. `cmake --install` runs the repo's install rules, which
+      # include the Qt deployment script and the runtime dependency set, so
+      # the result is a self-contained folder on Windows (and a normal
+      # install tree on Linux).
+      - name: Install (deploy runtime dependencies)
+        run: |
+          cmake --install build --config "$BUILD_TYPE" --prefix install
+
       - name: Upload launcher
         uses: actions/upload-artifact@v7
         with:
           name: teslalauncher-${{ matrix.artifact-name }}
           if-no-files-found: error
-          # Ninja Multi-Config appends the configuration directory, so the
-          # binary lives in build/Release/ (build/ is used by single-config).
-          path: |
-            build/teslalauncher
-            build/teslalauncher.exe
-            build/Release/teslalauncher
-            build/Release/teslalauncher.exe
+          # Upload the deployed tree, not just the binary: on Windows this
+          # contains the executable together with every required Qt/vcpkg
+          # DLL and plugin. Extract the artifact and run teslalauncher.exe.
+          path: install/**
