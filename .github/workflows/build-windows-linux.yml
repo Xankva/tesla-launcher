@@ -1,9 +1,11 @@
 name: Build (Linux + Windows)
 
-# Fork-friendly build verification: compiles TeslaLauncher on Linux and
-# Windows (MSVC) and uploads a self-contained install tree (executable plus
-# required Qt and vcpkg runtime libraries). No packaging/signing and no
-# secrets are required. The upstream release pipeline lives in build.yml.
+# Builds TeslaLauncher on Linux and Windows (MSVC), uploads a self-contained
+# install tree (executable plus the required Qt libraries, plugins and the
+# MSVC runtime) and, on Windows, an NSIS installer. Pushing a tag (for example
+# `v1.0.0`) also publishes a GitHub release with the installer, portable
+# builds and a generated changelog. No code signing and no extra secrets are
+# required.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -104,7 +106,7 @@ jobs:
         run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
       - name: Cache vcpkg artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
@@ -126,14 +128,37 @@ jobs:
 
       # Running the raw .exe alone does not work on Windows: the Qt DLLs and
       # plugins (Qt6Core/Widgets/Network/NetworkAuth/Sql/Xml, platforms,
-      # styles, imageformats, ...) plus the vcpkg runtime DLLs have to sit
-      # next to it. `cmake --install` runs the repo's install rules, which
-      # include the Qt deployment script and the runtime dependency set, so
-      # the result is a self-contained folder on Windows (and a normal
-      # install tree on Linux).
+      # styles, imageformats, ...) have to sit next to it. The vcpkg
+      # dependencies are linked statically, so no extra vcpkg DLLs are needed.
+      # `cmake --install` runs the repo's install rules, which include the Qt
+      # deployment script and the runtime dependency set, so the result is a
+      # self-contained folder on Windows (and a normal install tree on Linux).
       - name: Install (deploy runtime dependencies)
         run: |
           cmake --install build --config "$BUILD_TYPE" --prefix install
+
+      # The CMake deploy script is generated with NO_COMPILER_RUNTIME and the
+      # runtime dependency set excludes vcruntime, so the MSVC runtime DLLs are
+      # not part of the install tree. Copy them next to the executable so both
+      # the portable zip and the NSIS installer work on a Windows system that
+      # has neither Qt nor the Visual C++ redistributable installed.
+      - name: Bundle MSVC runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $redist = $env:VCToolsRedistDir
+          if (-not $redist) {
+            $redist = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Redist\MSVC" -Directory |
+              Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          $dlls = Get-ChildItem (Join-Path $redist "x64\Microsoft.VC*.CRT") -Filter *.dll -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(msvcp140|vcruntime140)' }
+          if (-not $dlls) {
+            Write-Warning "MSVC runtime DLLs not found; the build will require the VC++ redistributable."
+            exit 0
+          }
+          $dlls | Copy-Item -Destination install -Force
+          $dlls | ForEach-Object { Write-Host "Bundled $($_.Name)" }
 
       - name: Upload launcher
         uses: actions/upload-artifact@v7
@@ -141,6 +166,119 @@ jobs:
           name: teslalauncher-${{ matrix.artifact-name }}
           if-no-files-found: error
           # Upload the deployed tree, not just the binary: on Windows this
-          # contains the executable together with every required Qt/vcpkg
-          # DLL and plugin. Extract the artifact and run teslalauncher.exe.
+          # contains the executable together with every required Qt DLL and
+          # plugin plus the MSVC runtime. Extract the artifact and run
+          # teslalauncher.exe.
           path: install/**
+
+      # The NSIS template expands to build/program_info/teslalauncher.nsi.
+      # It expects to be run with the install tree as the working directory:
+      # its File directives are relative to the CWD (hence -NOCD) and it
+      # reads the app icon from ../program_info/teslalauncher.ico. The output
+      # is OutFile "../TeslaLauncher-Setup.exe", i.e. the workspace root.
+      - name: Build Windows installer (NSIS)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: install
+        run: |
+          makensis -V2 -NOCD "${{ github.workspace }}\build\program_info\teslalauncher.nsi"
+          Get-Item "${{ github.workspace }}\TeslaLauncher-Setup.exe" | Format-List Name, Length
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: teslalauncher-Windows-MSVC-Setup
+          if-no-files-found: error
+          path: TeslaLauncher-Setup.exe
+
+  # Publishing only happens for tag pushes (for example `v1.0.0`) after both
+  # platform builds succeeded. The release body contains a short description
+  # plus a changelog generated from the commits since the previous tag.
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve version
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+
+          tar -czf "teslalauncher-Linux-${VERSION}.tar.gz" -C artifacts/teslalauncher-Linux .
+          (cd artifacts/teslalauncher-Windows-MSVC && zip -r -9 "../../teslalauncher-Windows-MSVC-${VERSION}.zip" .)
+          mv artifacts/teslalauncher-Windows-MSVC-Setup/TeslaLauncher-Setup.exe "TeslaLauncher-Setup-${VERSION}.exe"
+
+          ls -lh TeslaLauncher-Setup-*.exe teslalauncher-Windows-MSVC-*.zip teslalauncher-Linux-*.tar.gz
+
+      - name: Generate release notes
+        run: |
+          set -euo pipefail
+
+          previous_tag="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+
+          {
+            echo "TeslaLauncher ${VERSION} is a custom Minecraft launcher based on Prism Launcher, built for the Tesla community."
+            echo
+            echo "Highlights:"
+            echo
+            echo "- Offline launching without a Microsoft account."
+            echo "- Microsoft account login for online play."
+            echo "- Tesla Cloud integration with sync status in the launcher."
+            echo "- A system-tray watchdog that keeps the launcher available when the window is closed."
+            echo
+            echo "## Downloads"
+            echo
+            echo "- \`TeslaLauncher-Setup-${VERSION}.exe\` - Windows installer (recommended). Installs per user, adds a Start Menu shortcut (desktop shortcut optional) and registers the \`curseforge://\`, \`modrinth://\` and \`prismlauncher://\` URL handlers."
+            echo "- \`teslalauncher-Windows-MSVC-${VERSION}.zip\` - portable Windows build. Extract it and run \`teslalauncher.exe\`; the Qt libraries and the Visual C++ runtime are bundled, so no separate installation is needed."
+            echo "- \`teslalauncher-Linux-${VERSION}.tar.gz\` - Linux build. It needs the system Qt 6 runtime libraries."
+            echo
+            echo "## What's Changed"
+            echo
+            if [ -n "${previous_tag}" ]; then
+              echo "Changes since \`${previous_tag}\`:"
+              echo
+              git log "${previous_tag}..${GITHUB_REF_NAME}" --no-merges --pretty='- %s (%h)'
+              echo
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${previous_tag}...${GITHUB_REF_NAME}"
+            else
+              echo "Initial release."
+              echo
+              git log "${GITHUB_REF_NAME}" --no-merges --pretty='- %s (%h)' | head -n 100
+            fi
+          } > release-body.md
+
+          cat release-body.md
+
+      - name: Create or update GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          name: TeslaLauncher ${{ env.VERSION }}
+          body_path: release-body.md
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            TeslaLauncher-Setup-${{ env.VERSION }}.exe
+            teslalauncher-Windows-MSVC-${{ env.VERSION }}.zip
+            teslalauncher-Linux-${{ env.VERSION }}.tar.gz

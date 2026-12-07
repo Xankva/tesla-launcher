@@ -19,9 +19,11 @@ runs:
 
   steps:
     # NOTE: Installed on MinGW as well for SignTool
+    # Maintained, Node 24 fork of the unmaintained ilammy/msvc-dev-cmd action.
+    # Pinned to a full version because it has no floating `v4` tag.
     - name: Enter VS Developer shell
       if: ${{ runner.os == 'Windows' }}
-      uses: ilammy/msvc-dev-cmd@v1
+      uses: TheMrMilchmann/setup-msvc-dev@v4.1.1
       with:
         arch: ${{ inputs.vcvars-arch }}
 

@@ -376,7 +376,10 @@ Section "@Launcher_DisplayName@"
 
   File "@Launcher_APP_BINARY_NAME@.exe"
   File "@Launcher_APP_BINARY_NAME@_filelink.exe"
-  File "@Launcher_APP_BINARY_NAME@_updater.exe"
+  ; The updater is only built when Launcher_BUILD_ARTIFACT is set (the
+  ; upstream release pipeline does this). Keep it optional so the installer
+  ; also builds for forks that disable the updater.
+  File /nonfatal "@Launcher_APP_BINARY_NAME@_updater.exe"
   File "qt.conf"
   File "qtlogging.ini"
   File *.dll
