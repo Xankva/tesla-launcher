@@ -1770,7 +1770,15 @@ void Application::performMainStartupAction()
                 }
                 m_backgroundSync->watchInstance(qobject_cast<MinecraftInstance*>(inst));
                 m_cloudIdByLocalId[id] = cloudIdFor(qobject_cast<MinecraftInstance*>(inst));
-                m_backgroundSync->syncInstanceNow(id);
+                // New instances can still be written by the creation task for
+                // a moment after they appear in the list; syncing immediately
+                // could push a half-created tree. Give the creation a moment
+                // to settle, then sync if the instance still exists.
+                QTimer::singleShot(5000, this, [this, id] {
+                    if (m_instances->getInstanceById(id)) {
+                        m_backgroundSync->syncInstanceNow(id);
+                    }
+                });
             }
         });
     }

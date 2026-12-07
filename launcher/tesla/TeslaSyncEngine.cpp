@@ -2414,6 +2414,42 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
     }
     TeslaSync::SyncPlan plan = createSyncPlan(local, remote, remote.baselineRevision > 0 ? remote.baselineRevision : baseline.revision);
 
+    // 4b. Safety net against wiping the cloud copy. A local tree that is
+    //     missing most of the files the cloud still has is almost always
+    //     half-created, moved or corrupted (for example a fresh instance that
+    //     reused an existing cloud id), not an intentional mass deletion.
+    //     Restore the remote files instead of propagating the deletions.
+    {
+        QSet<QString> localPaths;
+        for (const auto& e : local.files) {
+            localPaths.insert(e.path);
+        }
+        int remoteFiles = 0;
+        QList<TeslaSync::FileEntry> missingRemote;
+        for (const auto& e : remote.files) {
+            if (e.type != TeslaSync::FileType::File) {
+                continue;
+            }
+            ++remoteFiles;
+            if (!localPaths.contains(e.path)) {
+                missingRemote.append(e);
+            }
+        }
+        if (remoteFiles >= 10 && missingRemote.size() * 2 > remoteFiles) {
+            qWarning() << "TeslaSyncEngine:" << localId << "is missing" << missingRemote.size() << "of" << remoteFiles
+                       << "cloud files - restoring from cloud instead of deleting them";
+            plan.toUpload.clear();
+            plan.toDeleteLocal.clear();
+            plan.conflicts.clear();
+            plan.toDownload = missingRemote;
+            plan.totalBytesUp = 0;
+            plan.totalBytesDown = 0;
+            for (const auto& e : missingRemote) {
+                plan.totalBytesDown += e.size;
+            }
+        }
+    }
+
     // 5. Detect conflicts and preserve every version before touching files.
     if (!plan.conflicts.isEmpty()) {
         qWarning() << "TeslaSyncEngine:" << plan.conflicts.size() << "conflict(s) detected for" << localId
@@ -2534,6 +2570,33 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
     }
     TeslaSync::Manifest merged = generateManifestFromRoot(instanceRoot, cloudId, &rescanCache);
     merged.baselineRevision = qMax(remote.revision, baseline.revision);
+
+    // Final guard before the commit: never upload a snapshot that would
+    // delete most of the remote tree (the merged manifest is regenerated from
+    // the local tree, so deletions propagate by omission).
+    if (remote.revision > 0) {
+        QSet<QString> mergedPaths;
+        for (const auto& e : merged.files) {
+            mergedPaths.insert(e.path);
+        }
+        int remoteFiles = 0;
+        int lost = 0;
+        for (const auto& e : remote.files) {
+            if (e.type != TeslaSync::FileType::File) {
+                continue;
+            }
+            ++remoteFiles;
+            if (!mergedPaths.contains(e.path)) {
+                ++lost;
+            }
+        }
+        if (remoteFiles >= 10 && lost * 2 > remoteFiles) {
+            qWarning() << "TeslaSyncEngine: refusing to commit for" << localId << "- it would delete" << lost << "of" << remoteFiles
+                       << "cloud files";
+            return false;
+        }
+    }
+
     bool commitOk = true;
     if (remote.revision > 0 && manifestsEquivalent(merged, remote)) {
         qInfo() << "TeslaSyncEngine: no changes for" << localId << "- revision" << remote.revision << "already up to date";
