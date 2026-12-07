@@ -281,6 +281,8 @@ class Application : public QApplication {
     //! Startup pull: synchronize every instance with the cloud before the
     //! library becomes fully usable. Failures are surfaced, not fatal.
     void performStartupSync();
+    //! Ensure cloud-known instances exist locally (server is source of truth).
+    void reconcileCloudInstances();
 
     // sets the fatal error message and m_status to Failed.
     void showFatalErrorMessage(const QString& title, const QString& content);

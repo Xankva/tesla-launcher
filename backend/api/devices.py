@@ -2,7 +2,7 @@
 Device management API endpoints for TeslaLauncher.
 Handles device registration, listing, and revocation.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, func
@@ -15,6 +15,36 @@ from models.models import Account, Device, DeviceStatus
 from api.auth import get_current_account
 
 router = APIRouter()
+
+
+def _effective_device_status(device: Device) -> DeviceStatus:
+    """Derive online/offline from heartbeat freshness.
+
+    The launcher currently has no guaranteed "offline on exit" signal (dual-boot,
+    crashes, forced close), so stored ONLINE can become stale. Treat a device as
+    online only when it has a recent heartbeat.
+    """
+    if device.status == DeviceStatus.REVOKED:
+        return DeviceStatus.REVOKED
+    last_active = device.last_active
+    if not last_active:
+        return DeviceStatus.OFFLINE
+    # Naive UTC timestamps are used throughout the backend.
+    now = datetime.utcnow()
+    if last_active.tzinfo is not None:
+        # Be defensive if timezone-aware datetimes appear.
+        try:
+            from datetime import timezone
+            now = datetime.now(timezone.utc)
+        except Exception:
+            pass
+    return DeviceStatus.ONLINE if (now - last_active) <= timedelta(minutes=2) else DeviceStatus.OFFLINE
+
+
+def _device_response(device: Device) -> DeviceResponse:
+    resp = DeviceResponse.model_validate(device)
+    resp.status = _effective_device_status(device)
+    return resp
 
 
 # Pydantic models
@@ -108,7 +138,7 @@ def register_device(
         existing.last_active = datetime.utcnow()
         db.commit()
         db.refresh(existing)
-        return DeviceResponse.model_validate(existing)
+        return _device_response(existing)
 
     device = Device(
         account_id=current_account.id,
@@ -123,7 +153,7 @@ def register_device(
     db.commit()
     db.refresh(device)
 
-    return DeviceResponse.model_validate(device)
+    return _device_response(device)
 
 
 @router.get("/", response_model=DeviceListResponse)
@@ -140,7 +170,7 @@ def list_devices(
     devices = result.scalars().all()
 
     return DeviceListResponse(
-        devices=[DeviceResponse.model_validate(d) for d in devices],
+        devices=[_device_response(d) for d in devices],
         total=len(devices)
     )
 
@@ -166,7 +196,7 @@ def get_device(
             detail="Device not found"
         )
 
-    return DeviceResponse.model_validate(device)
+    return _device_response(device)
 
 
 @router.patch("/{device_uuid}", response_model=DeviceResponse)
@@ -200,7 +230,7 @@ def update_device(
     db.commit()
     db.refresh(device)
 
-    return DeviceResponse.model_validate(device)
+    return _device_response(device)
 
 
 @router.delete("/{device_uuid}", status_code=status.HTTP_204_NO_CONTENT)
@@ -260,5 +290,35 @@ def device_heartbeat(
     device.last_active = datetime.utcnow()
     device.status = DeviceStatus.ONLINE
     db.commit()
+
+    return {"status": "ok"}
+
+
+@router.post("/{device_uuid}/offline")
+def device_offline(
+    device_uuid: str,
+    current_account: Account = Depends(get_current_account),
+    db: Session = Depends(get_db)
+):
+    """Mark device offline (best-effort on explicit logout/exit)."""
+    result = db.execute(
+        select(Device).where(
+            Device.uuid == device_uuid,
+            Device.account_id == current_account.id
+        )
+    )
+    device = result.scalar_one_or_none()
+
+    if not device:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Device not found"
+        )
+
+    if device.status != DeviceStatus.REVOKED:
+        device.status = DeviceStatus.OFFLINE
+        device.last_active = datetime.utcnow()
+        device.updated_at = datetime.utcnow()
+        db.commit()
 
     return {"status": "ok"}

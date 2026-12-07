@@ -1781,6 +1781,48 @@ void Application::performMainStartupAction()
     }
 }
 
+void Application::reconcileCloudInstances()
+{
+    if (!m_syncEngine || !m_instances || !m_authManager || !m_authManager->isMicrosoftAccount()) {
+        return;
+    }
+
+    const auto cloud = m_syncEngine->cloudInstances();
+    bool addedAny = false;
+    const QString root = m_instances->primaryDir();
+    for (const auto& info : cloud) {
+        const QString cloudId = info.teslaInstanceId;
+        if (cloudId.isEmpty() || m_instances->getInstanceById(cloudId)) {
+            continue;
+        }
+
+        const QString instanceRoot = FS::PathCombine(root, cloudId);
+        if (!FS::ensureFolderPathExists(instanceRoot)) {
+            qWarning() << "<> Tesla startup reconcile: failed to create instance dir for" << cloudId;
+            continue;
+        }
+
+        auto settingsObj = std::make_unique<INISettingsObject>(FS::PathCombine(instanceRoot, "instance.cfg"));
+        settingsObj->registerSetting("InstanceType", "OneSix");
+        settingsObj->registerSetting("name", info.name.isEmpty() ? cloudId : info.name);
+        settingsObj->registerSetting("notes", QString());
+        settingsObj->registerSetting("iconKey", QStringLiteral("default"));
+        settingsObj->registerSetting("lastLaunchTime", 0);
+        settingsObj->registerSetting("totalTimePlayed", 0);
+        settingsObj->registerSetting("lastTimePlayed", 0);
+        settingsObj->set("InstanceType", "OneSix");
+        settingsObj->set("name", info.name.isEmpty() ? cloudId : info.name);
+
+        addedAny = true;
+        qInfo() << "<> Tesla startup reconcile: created local stub for cloud instance" << cloudId;
+    }
+
+    if (addedAny) {
+        // Reload instance list so newly created cloud stubs are discovered.
+        m_instances->loadList();
+    }
+}
+
 void Application::performStartupSync()
 {
     if (!m_authManager || !m_authManager->isMicrosoftAccount()) {
@@ -1791,6 +1833,12 @@ void Application::performStartupSync()
     qInfo() << "<> Tesla startup synchronization starting";
     if (m_trayManager) {
         m_trayManager->setCloudStatus(TeslaSync::CloudStatus::Syncing, tr("startup sync"));
+    }
+
+    // Ensure cloud-known instances exist locally before syncing (server is source of truth).
+    if (m_syncEngine) {
+        m_syncEngine->refreshInstanceSyncStates();
+        reconcileCloudInstances();
     }
 
     // Queue an incremental sync per instance; completions arrive on the UI

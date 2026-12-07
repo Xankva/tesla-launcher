@@ -357,6 +357,7 @@ public:
         QDateTime lastSyncedAt;
         int revision = 0;
         qint64 storageBytes = 0;
+        QString name;
     };
     QMap<QString, InstanceSyncState> instanceSyncStates;
 
@@ -492,6 +493,7 @@ void TeslaSyncEngine::refreshInstanceSyncStates()
         state.synced = object["synced"].toBool(state.revision > 0);
         state.lastSyncedAt = QDateTime::fromString(object["last_synced_at"].toString(), Qt::ISODate);
         state.storageBytes = static_cast<qint64>(object["storage_bytes"].toDouble(0));
+        state.name = object["name"].toString();
         states[instanceId] = state;
     }
 
@@ -558,6 +560,24 @@ qint64 TeslaSyncEngine::instanceCloudStorageBytes(const QString& teslaInstanceId
 {
     QMutexLocker lock(&d->stateMutex);
     return d->instanceSyncStates.value(teslaInstanceId).storageBytes;
+}
+
+QList<TeslaSyncEngine::CloudInstanceInfo> TeslaSyncEngine::cloudInstances() const
+{
+    QMutexLocker lock(&d->stateMutex);
+    QList<CloudInstanceInfo> result;
+    result.reserve(d->instanceSyncStates.size());
+    for (auto it = d->instanceSyncStates.constBegin(); it != d->instanceSyncStates.constEnd(); ++it) {
+        CloudInstanceInfo info;
+        info.teslaInstanceId = it.key();
+        info.name = it.value().name;
+        info.revision = it.value().revision;
+        info.storageBytes = it.value().storageBytes;
+        info.lastSyncedAt = it.value().lastSyncedAt;
+        info.synced = it.value().synced;
+        result.append(info);
+    }
+    return result;
 }
 
 bool TeslaSyncEngine::uploadBlobMultipart(const TeslaSync::RequestContext& ctx, const QString& filePath,

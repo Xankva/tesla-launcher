@@ -175,6 +175,8 @@ private:
     void handleTokenRefreshResponse(QNetworkReply* reply, const QByteArray& responseData);
     void handleDeviceResponse(QNetworkReply* reply, const QString& action, const QJsonObject& requestPayload,
                              const QByteArray& responseData);
+    void startDeviceHeartbeat();
+    void stopDeviceHeartbeat();
 
     QUrl buildUrl(const QString& endpoint) const;
 
@@ -195,6 +197,8 @@ private:
     QString m_platform;
 
     AuthCallback m_authStateCallback;
+
+    QTimer m_heartbeatTimer;
 
     // For tracking pending requests
     struct PendingRequest {

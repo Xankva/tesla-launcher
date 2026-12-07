@@ -261,6 +261,16 @@ public:
     //! Cloud sync is only available for accounts created via Microsoft login.
     bool canSync() const;
 
+    struct CloudInstanceInfo {
+        QString teslaInstanceId;
+        QString name;
+        int revision = 0;
+        qint64 storageBytes = 0;
+        QDateTime lastSyncedAt;
+        bool synced = false;
+    };
+    QList<CloudInstanceInfo> cloudInstances() const;
+
 signals:
     void syncStarted(const QString& syncId, const QString& instanceId);
     //! One queued incremental sync finished (result of syncInstanceIncremental).

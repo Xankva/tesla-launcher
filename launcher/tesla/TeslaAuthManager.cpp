@@ -49,6 +49,15 @@ TeslaAuthManager::TeslaAuthManager(QObject* parent)
     connect(m_networkManager, &QNetworkAccessManager::finished,
             this, &TeslaAuthManager::onNetworkReplyFinished);
 
+    // Heartbeat keeps device online status accurate across dual-boot/crashes.
+    m_heartbeatTimer.setInterval(60 * 1000);
+    m_heartbeatTimer.setSingleShot(false);
+    connect(&m_heartbeatTimer, &QTimer::timeout, this, [this]() {
+        if (isAuthenticated()) {
+            updateDeviceHeartbeat();
+        }
+    });
+
     // Load stored credentials and device ID
     loadStoredCredentials();
 
@@ -161,8 +170,37 @@ void TeslaAuthManager::registerAccount(const QString& email, const QString& pass
     makeRequest("/api/v1/auth/register", payload, "POST", "register");
 }
 
+void TeslaAuthManager::startDeviceHeartbeat()
+{
+    if (!m_heartbeatTimer.isActive()) {
+        m_heartbeatTimer.start();
+    }
+    updateDeviceHeartbeat();
+}
+
+void TeslaAuthManager::stopDeviceHeartbeat()
+{
+    m_heartbeatTimer.stop();
+}
+
 void TeslaAuthManager::logout()
 {
+    stopDeviceHeartbeat();
+
+    // Best-effort: mark this device offline before dropping the session.
+    // (On crash/forced kill this cannot run; server also derives offline from stale heartbeat.)
+    if (m_currentAccount && m_currentAccount->isAccessTokenValid() && !m_deviceId.isEmpty()) {
+        auto device = m_currentAccount->getDevice(m_deviceId);
+        const QString uuid = device ? device->uuid() : m_deviceId;
+        if (!uuid.isEmpty()) {
+            QNetworkRequest request(buildUrl(QString("/api/v1/devices/%1/offline").arg(uuid)));
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            request.setRawHeader("Authorization", QString("Bearer %1").arg(m_currentAccount->accessToken()).toUtf8());
+            auto* reply = m_networkManager->post(request, QByteArray("{}"));
+            connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+        }
+    }
+
     // Clear tokens from memory
     if (m_currentAccount) {
         m_currentAccount->setAccessToken("");
@@ -612,7 +650,7 @@ void TeslaAuthManager::handleDeviceResponse(QNetworkReply* reply,
         emit devicesChanged();
 
         if (foundCurrent) {
-            updateDeviceHeartbeat();
+            startDeviceHeartbeat();
         } else {
             // First launch on this machine (or the registration was revoked):
             // create the device so it shows up in the account's device list.
@@ -626,6 +664,7 @@ void TeslaAuthManager::handleDeviceResponse(QNetworkReply* reply,
             storeDeviceId(m_deviceId);
             saveCredentials();
             emit devicesChanged();
+            startDeviceHeartbeat();
         }
     } else if (action == "device_revoke") {
         QString deviceUuid = requestPayload["device_uuid"].toString();
