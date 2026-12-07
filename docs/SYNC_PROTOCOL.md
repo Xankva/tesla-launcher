@@ -7,13 +7,16 @@ This document describes the synchronization protocol used by TeslaLauncher to ke
 ## Core Concepts
 
 ### Instance Identity
+
 Each synchronized instance has a stable `TeslaInstanceID` (format: `tsl_<uuid>`) that is independent of:
+
 - Display name
 - Local folder name
 - Operating system
 - Installation path
 
 ### Manifest Structure
+
 ```json
 {
   "instance_id": "tsl_7f4b9e21_82a1_44f3",
@@ -37,6 +40,7 @@ Each synchronized instance has a stable `TeslaInstanceID` (format: `tsl_<uuid>`)
 ```
 
 ### File Entry Types
+
 - `file` - Regular file with checksum
 - `directory` - Directory (size 0, no checksum)
 - `symlink` - Symbolic link (external links rejected)
@@ -44,7 +48,8 @@ Each synchronized instance has a stable `TeslaInstanceID` (format: `tsl_<uuid>`)
 ## Synchronization Flow
 
 ### 1. Initial Setup
-```
+
+```text
 Device A                          Tesla Cloud
     |                                  |
     |-- Register Instance ----------->|
@@ -64,7 +69,8 @@ Device A                          Tesla Cloud
 ```
 
 ### 2. Incremental Sync
-```
+
+```text
 Device A                          Tesla Cloud
     |                                  |
     |-- Get Remote Manifest --------->|
@@ -85,7 +91,9 @@ Device A                          Tesla Cloud
 ```
 
 ### 3. Conflict Detection
+
 Three-way comparison using baseline:
+
 - **Unchanged both sides** → No action
 - **Changed one side** → Apply change
 - **Changed both sides identically** → Apply once
@@ -94,12 +102,14 @@ Three-way comparison using baseline:
 ## Blob Storage
 
 ### Content-Addressed Storage
+
 - Files identified by SHA-256 hash
 - Deduplication across all instances
 - Reference counting for garbage collection
 
 ### Upload Process
-```
+
+```text
 1. Client calculates file hash
 2. POST /api/v1/blobs/upload {hash, size}
 3. Server checks if blob exists
@@ -110,7 +120,8 @@ Three-way comparison using baseline:
 ```
 
 ### Download Process
-```
+
+```text
 1. Client gets download URL
 2. GET /api/v1/blobs/{hash}/download
 3. Server returns presigned GET URL
@@ -118,7 +129,9 @@ Three-way comparison using baseline:
 ```
 
 ### Chunked Upload (Large Files)
+
 For files > 100MB:
+
 - Split into 100MB chunks
 - Upload chunks in parallel (configurable)
 - Server reassembles on completion
@@ -127,7 +140,8 @@ For files > 100MB:
 ## API Endpoints
 
 ### Instance Management
-```
+
+```text
 GET    /api/v1/instances              # List instances
 POST   /api/v1/instances              # Create instance
 GET    /api/v1/instances/{id}         # Get instance
@@ -139,15 +153,17 @@ POST   /api/v1/instances/{id}/snapshots # Create snapshot
 ```
 
 ### Synchronization
-```
+
+```text
 POST   /api/v1/sync/start             # Start sync
 GET    /api/v1/sync/{id}              # Get sync status
 POST   /api/v1/sync/{id}/resume       # Resume sync
 POST   /api/v1/sync/{id}/cancel       # Cancel sync
 ```
 
-### Blob Storage
-```
+### Blob Endpoints
+
+```text
 POST   /api/v1/blobs/upload           # Initiate upload
 POST   /api/v1/blobs/upload/complete  # Complete upload
 GET    /api/v1/blobs/{hash}           # Get blob info
@@ -156,7 +172,8 @@ GET    /api/v1/blobs/{hash}/download  # Get download URL
 ```
 
 ### Playtime
-```
+
+```text
 POST   /api/v1/playtime/sessions      # Submit session
 GET    /api/v1/playtime               # Get aggregated
 GET    /api/v1/playtime/instances/{id} # Instance playtime
@@ -165,11 +182,13 @@ GET    /api/v1/playtime/instances/{id} # Instance playtime
 ## Error Handling
 
 ### Retry Logic
+
 - Exponential backoff: 1s, 2s, 4s, 8s, 16s, 32s (max)
 - Max retries: 3
 - Retry on: 5xx, 429, network errors
 
 ### Rate Limiting
+
 - 100 requests/minute general
 - 10 requests/minute auth endpoints
 - 429 response with Retry-After header
@@ -177,15 +196,18 @@ GET    /api/v1/playtime/instances/{id} # Instance playtime
 ## Security
 
 ### Transport
+
 - TLS 1.3 required
 - Certificate pinning for production
 
 ### Authentication
+
 - Short-lived access tokens (30 min)
 - Rotating refresh tokens (30 days)
 - Argon2id password hashing
 
 ### Data Integrity
+
 - SHA-256 for all file transfers
 - Manifest checksum verification
 - Signed snapshots
@@ -193,10 +215,12 @@ GET    /api/v1/playtime/instances/{id} # Instance playtime
 ## Versioning
 
 ### Protocol Version
+
 Current: `v1`
 Header: `X-Tesla-Sync-Version: 1`
 
 ### Manifest Version
+
 ```json
 {
   "protocol_version": 1,
@@ -208,16 +232,19 @@ Header: `X-Tesla-Sync-Version: 1`
 ## Future Extensions
 
 ### End-to-End Encryption
+
 - Per-instance encryption keys
 - Device pairing for key exchange
 - Recovery key for account recovery
 
 ### Real-time Sync
+
 - WebSocket notifications
 - Operational transforms for config files
 - Live collaboration on instances
 
 ### Differential Sync
+
 - Rsync-style delta compression
 - Binary diff for large files
 - Reduced bandwidth for small changes

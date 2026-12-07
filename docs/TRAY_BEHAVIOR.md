@@ -31,6 +31,7 @@ Exit TeslaLauncher
 ## Notifications
 
 Transient desktop notifications (via the tray) are used for:
+
 - startup sync failures,
 - conflict appearance,
 - exit drain timeout (pending changes kept).
@@ -52,7 +53,7 @@ Forced termination or power loss never discards queued work: `LocalSyncDatabase`
 ## Implementation map
 
 | Behavior | Code |
-|---|---|
+| --- | --- |
 | Tray icon/menu/notifications | `launcher/tesla/TrayManager.{h,cpp}` |
 | Close-to-tray decision | `MainWindow::closeEvent` + `Application::closeToTrayEnabled()` |
 | Background engine | `launcher/tesla/BackgroundSyncManager.{h,cpp}` |

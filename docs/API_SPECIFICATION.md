@@ -13,24 +13,24 @@ Conventions:
 ## Health
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | GET | `/health` (root, no prefix) | liveness; unauthenticated |
 
 ## Authentication
 
 | Method | Path | Body | Notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | POST | `/auth/register` | `{email, password, name}` | optional email-password accounts; cannot use sync |
 | POST | `/auth/login` | `{email, password}` | → `{access_token, refresh_token, ...}` |
 | POST | `/auth/microsoft` | `{provider: "microsoft", token}` | token = Minecraft access token; verified server-side with Mojang; sync-capable account |
 | POST | `/auth/refresh` | `{refresh_token}` | rotates tokens |
 | POST | `/auth/logout` | `{refresh_token}` | revokes |
-| GET  | `/auth/me` | — | current account profile |
+| GET | `/auth/me` | — | current account profile |
 
 ## Devices
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | POST | `/devices/register` | `{name, platform, launcher_version}`; idempotent per (account, name, platform) |
 | GET | `/devices` | list this account's devices |
 | PATCH | `/devices/{uuid}` | rename (`{name}`) |
@@ -39,7 +39,7 @@ Conventions:
 ## Instances
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | POST | `/instances/` | `{tesla_instance_id, name, icon_key?}`; 409 if the Tesla ID already exists for the account |
 | GET | `/instances/` | list; each item: `uuid, tesla_instance_id, name, latest_revision, storage_bytes, synced, last_synced_at` |
 | GET | `/instances/{uuid}` | one instance |
@@ -50,7 +50,7 @@ Conventions:
 ## Manifests & snapshots (sync protocol v2)
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | POST | `/instances/{uuid}/manifest` | commit a snapshot; body = manifest v2 (`files`, `deletions`, `baseline_revision`, optional `snapshot_id/parent_revision/generation`); enforces revision sequence + stale-baseline 409; persists the manifest blob; → full v2 response |
 | GET | `/instances/{uuid}/manifest?revision=N` | fetch latest (or specific) manifest, reconstructed from the stored manifest blob |
 | GET | `/instances/by-tesla-id/{tesla_id}/manifest` | same, addressed by Tesla ID (what the launcher uses) |
@@ -66,7 +66,7 @@ Manifest paths are validated: absolute paths, backslashes, `..`, empty/`.` segme
 ## Blobs (content-addressed storage)
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | POST | `/blobs/upload/initiate` | `{hash, size}` → `{upload_url}` (presigned; empty when the blob already exists) |
 | PUT | *(upload_url)* | stream raw bytes (local backend: authenticated app route; MinIO: presigned S3 URL) |
 | POST | `/blobs/upload/complete` | `{hash}` — server verifies SHA-256 (streaming) and registers; 400 on mismatch |
@@ -77,7 +77,7 @@ Manifest paths are validated: absolute paths, backslashes, `..`, empty/`.` segme
 ### Multipart / resumable sessions (files ≥ 256 MiB)
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | POST | `/blobs/upload/multipart/initiate` | `{hash, size, part_size?}` → `{upload_id, part_size, part_count, parts_done, parts:[{part,url}]}`; quota + size limits enforced here |
 | GET | `/blobs/upload/multipart/{upload_id}` | resume info: `{parts_done, part_size, part_count}` — state lives on the server filesystem, survives restarts |
 | PUT | *(part url)* | one part streamed (local: authenticated app route; MinIO: presigned PUT to a part object) |
@@ -90,16 +90,16 @@ Limits: per-file `MAX_FILE_SIZE` (413), per-account `STORAGE_QUOTA_BYTES` (413 w
 ## Conflicts
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | GET | `/instances/{uuid}/conflicts` | conflict records for an instance |
 | GET | `/conflicts/{id}` | one record |
 | GET | `/conflicts/{id}/versions` | local/remote/base version metadata + preserved copy locations |
-| POST | `/conflicts/{id}/resolve` | `{resolution: keep_local|keep_remote|keep_both|manual_merge}`; resolution produces a new snapshot |
+| POST | `/conflicts/{id}/resolve` | `{resolution: keep_local \| keep_remote \| keep_both \| manual_merge}`; resolution produces a new snapshot |
 
 ## Playtime
 
 | Method | Path | Notes |
-|---|---|---|
+| --- | --- | --- |
 | POST | `/playtime/sessions` | `{session_uuid, instance_uuid, device_uuid, start_time, end_time?, duration_ms}`; idempotent per (instance, device, start_time) — retries never double-count |
 | PATCH | `/playtime/sessions/{uuid}?end_time=&duration_ms=` | finish a session |
 | POST | `/playtime/sessions/{uuid}/finish` | alias |
@@ -110,7 +110,7 @@ Limits: per-file `MAX_FILE_SIZE` (413), per-account `STORAGE_QUOTA_BYTES` (413 w
 ## Status codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 401 | missing/invalid/expired token |
 | 403 | authenticated but not a Microsoft account (sync requires it), or not the resource owner |
 | 404 | resource not found (or not owned) |

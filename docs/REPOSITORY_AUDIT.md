@@ -20,7 +20,7 @@ This audit covers:
 ### 2.1 Build system
 
 | Item | Finding |
-|---|---|
+| --- | --- |
 | Build system | CMake ≥ 3.25, C++23, Qt 6.8+ (6.12 installed on this machine), AUTOMOC/AUTORCC/AUTOUIC |
 | Package manager | vcpkg manifest (`vcpkg.json`) — **not required on this Linux system**; system Qt/ECM/zlib are used |
 | Submodules | `libraries/libnbtplusplus` (git submodule; **was missing**, cloned from upstream during audit), `cmake/vcpkg` |
@@ -54,7 +54,7 @@ A previous engineering pass produced a complete fork at `../Tesla_Launcher` (bas
 ### 3.1 Launcher-side components (all under `launcher/tesla/`, ~5.8 kLOC)
 
 | Component | State | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `TeslaAuthManager` | Working | Backend session auth (login/refresh/logout), persists session in QSettings, syncs with Minecraft account via `AuthFlow` hook |
 | `TeslaAccount`, `TeslaDevice` | Working | Value objects for cloud account/device |
 | `TeslaSyncEngine` | Working with gaps | Manifest scan (SHA-256, permissions, hidden files, symlinks), manifest upload/download, three-way `createSyncPlan`, sync execution with progress, validation + repair, snapshot list/restore/delete, per-instance cloud states |
@@ -101,7 +101,7 @@ These fix real launch failures on current Minecraft versions and were validated 
 ### 3.5 What the prior attempt lacks (gap analysis vs. v1.0.0 requirements)
 
 | # | Requirement | Prior state | Action needed |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | Close-to-tray + tray menu + background engine | Missing entirely | Implement `TrayManager`, `ApplicationLifecycleManager`, tray menu, close-to-tray |
 | 2 | Exit-and-wait with progress + cancellation | Partial (`shouldExitNow` waits for pending sync IDs; no UI, no drain pipeline) | Implement drain pipeline + progress dialog |
 | 3 | Continuous background sync (FS watcher + periodic scan) | Missing (sync only on launch/close/manual) | Implement `BackgroundSyncManager` + `InstanceFileMonitor` |
@@ -133,7 +133,7 @@ No code is discarded. The gap list in §3.5 becomes the implementation plan's ba
 ## 5. Environment findings
 
 | Item | Value |
-|---|---|
+| --- | --- |
 | OS | Linux x86_64 |
 | Compiler | gcc/g++ (C++23 capable) |
 | CMake | 4.5.1 |

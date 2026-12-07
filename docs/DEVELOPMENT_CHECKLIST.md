@@ -1,6 +1,7 @@
 # TeslaLauncher Development Checklist
 
 ## Phase 1: Repository Analysis & Baseline Build
+
 - [x] Clone PrismLauncher 12.0.0 (release-12.x branch)
 - [x] Understand project structure and architecture
 - [x] Establish successful baseline build (CMake configured, submodules initialized)
@@ -10,6 +11,7 @@
 - [x] Build and run TeslaLauncher baseline to verify it works (requires Java JDK)
 
 ## Phase 2: Rebranding (TeslaLauncher Identity)
+
 - [x] Update `buildconfig/BuildConfig.h` and `CMakeLists.txt` for TeslaLauncher branding
   - [x] LAUNCHER_NAME: "TeslaLauncher"
   - [x] LAUNCHER_DISPLAYNAME: "TeslaLauncher"
@@ -25,6 +27,7 @@
 - [ ] Verify branded launcher builds and runs (requires Java JDK)
 
 ## Phase 3: Tesla Account System
+
 - [x] Backend: Account registration API (`POST /api/v1/auth/register`)
 - [x] Backend: Login API (`POST /api/v1/auth/login`) with JWT tokens
 - [x] Backend: Token refresh API (`POST /api/v1/auth/refresh`)
@@ -45,6 +48,7 @@
 - [ ] Client: Session persistence and auto-login
 
 ## Phase 4: Cloud Backend Infrastructure
+
 - [x] Docker Compose development environment
   - [x] PostgreSQL database
   - [x] MinIO (S3-compatible storage)
@@ -63,6 +67,7 @@
 - [ ] Backend: Unit and integration tests
 
 ## Phase 5: Full-Instance Synchronization Engine
+
 - [x] **File Manifest System**
   - [x] Recursive directory scanner (`TeslaSyncEngine::generateManifest`)
   - [x] Manifest data model (`TeslaSync::Manifest`, `TeslaSync::FileEntry`)
@@ -95,6 +100,7 @@
   - [ ] Corruption detection and reporting
 
 ## Phase 6: Validation and Conflict Management
+
 - [x] Three-way merge algorithm (`TeslaConflictResolver::mergeTextFiles`)
 - [x] Conflict detection and classification (`TeslaConflictResolver::detectConflicts`)
 - [x] Conflict resolution engine (`TeslaConflictResolver::applyResolution`)
@@ -117,6 +123,7 @@
   - [x] Repair engine with multiple modes
 
 ## Phase 7: UI Integration
+
 - [x] Tesla Cloud main dashboard page (`TeslaCloudPage`)
 - [x] Instance synchronization status indicators
 - [x] Sync progress dialog with real-time updates (`TeslaSyncProgressDialog`)
@@ -131,6 +138,7 @@
 - [ ] System tray integration for background sync
 
 ## Phase 8: Playtime Synchronization
+
 - [x] Session event model (start, end, device, instance)
 - [x] Local playtime tracking integration (extend existing)
 - [x] Cloud playtime event submission API (backend + client)
@@ -141,6 +149,7 @@
 - [x] Session history
 
 ## Phase 9: Cross-Platform Support
+
 - [x] Platform abstraction layer (`TeslaPlatform`)
 - [x] Path handling validation on all platforms
 - [x] Case-sensitivity collision detection
@@ -152,6 +161,7 @@
 - [ ] macOS: Universal binary, notarization, Sparkle updates
 
 ## Phase 10: Testing & Quality Assurance
+
 - [x] Unit tests for sync engine components (`TeslaSyncEngine_test.cpp`)
 - [x] Unit tests for auth manager (`TeslaAuthManager_test.cpp`)
 - [x] Unit tests for playtime sync (`TeslaPlaytimeSync_test.cpp`)
@@ -174,6 +184,7 @@
 - [ ] Penetration testing (backend)
 
 ## Phase 11: Documentation & Release
+
 - [x] User documentation (README, wiki)
 - [x] Developer documentation (API, architecture)
 - [x] Backend deployment guide
@@ -194,7 +205,7 @@
 ## Progress Tracking
 
 | Phase | Status | Started | Completed |
-|-------|--------|---------|-----------|
+| ------- | -------- | --------- | ----------- |
 | 1. Analysis & Baseline | ✅ Done | 2026-12-02 | 2026-12-02 |
 | 2. Rebranding | ✅ Done | 2026-12-02 | 2026-12-02 |
 | 3. Account System | ✅ Done (Backend + Core Client) | 2026-12-02 | 2026-12-02 |
@@ -217,4 +228,4 @@
 - Document architectural decisions in `docs/DECISIONS.md`
 - Update this checklist as work progresses
 
-*Last updated: 2026-12-02 (Build successful - teslalauncher executable working)*
+Last updated: 2026-12-02 (Build successful - teslalauncher executable working)

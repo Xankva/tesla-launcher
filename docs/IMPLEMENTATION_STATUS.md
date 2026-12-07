@@ -6,7 +6,7 @@
 ## Milestone completion
 
 | Milestone | Status | Notes |
-|---|---|---|
+| --- | --- | --- |
 | M0 — Port prior TeslaLauncher work into this repo | ✅ Done | All Tesla components, backend, tests, vanilla fixes ported; clean build green |
 | M1 — Foundation (identity, scanning, manifests, local DB) | ✅ Done | `LocalSyncDatabase` (SQLite/WAL) with 12 unit tests; manifest v2 end-to-end; traversal protection both ends |
 | M2 — Backend parity & security | ✅ Done | Snapshot chain (migration 004), optimistic concurrency 409, quotas 413, rate limiting 429, multipart sessions |
@@ -19,7 +19,7 @@
 ## Feature verification summary
 
 | Feature | State | Evidence |
-|---|---|---|
+| --- | --- | --- |
 | Full-instance upload/download | ✅ | `test_two_device_full_sync_lifecycle` (backend e2e) |
 | Incremental sync | ✅ | same test (unchanged file keeps hash); unchanged blobs cost one request (no redundant complete) |
 | Deletion propagation (tombstones) | ✅ | e2e + `test_tombstone_deletions_roundtrip` |

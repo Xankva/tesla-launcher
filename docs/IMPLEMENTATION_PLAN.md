@@ -16,10 +16,10 @@ The previous fork (`../Tesla_Launcher`) is functional and validated; it is being
 
 ## Milestone 1 — Foundation hardening (identity, scanning, manifests) ✅ DONE
 
-- [x] 
-- [x] 
-- [x] 
-- [x] 
+- [x]
+- [x]
+- [x]
+- [x]
 - [ ] Rename detection (same-hash moved paths)
 
 ## Milestone 2 — Backend parity & security ✅ DONE (multipart deferred)

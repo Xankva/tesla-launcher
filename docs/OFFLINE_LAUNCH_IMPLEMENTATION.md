@@ -55,6 +55,7 @@
 ## Changes implemented
 
 ### `launcher/Application.cpp`
+
 - `Application::launch()`: removed the `libraryBlocked()` gate and its
   warning dialog. Local launch no longer waits for cloud synchronization.
 - Pre-launch cloud pull remains best-effort, non-blocking.
@@ -63,6 +64,7 @@
 - `startAutoSync`: cloud sync only when Microsoft account; independent.
 
 ### `launcher/LaunchController.cpp`
+
 - `decideLaunchMode()`: `AccountType::Offline` short-circuits to
   `LaunchMode::Offline`, `LaunchDecision::Continue`, **no refresh, no
   network, no cloud**, `accountState` irrelevant.
@@ -77,6 +79,7 @@
 - Debug `qInfo` lines retained for launch-mode/session tracing.
 
 ### `launcher/minecraft/auth/MinecraftAccount.cpp`
+
 - `createOffline()`: sets `accountState = AccountState::Online`; keeps
   `AccountType::Offline`, `uuidFromUsername`, `"0"` token, `Validity::Certain`.
 - `shouldRefresh()`: offline accounts return false immediately.
@@ -84,22 +87,26 @@
 - `fillSession` unchanged (no fabricated Microsoft token).
 
 ### `launcher/minecraft/auth/AuthFlow.cpp`
+
 - `executeTask()`: empty-step (offline) finishes `succeed()` immediately
   with no network; `succeed()` cloud sign-in remains MSA-only.
 - `nextStep()` empty path safe.
 - Offline has no network steps (already true upstream).
 
 ### `launcher/minecraft/auth/AccountList.cpp`
+
 - Status column: offline accounts show `Offline`, separate from
   Microsoft account status; type column shows `Offline` vs `MSA`.
 
 ### `launcher/ui/pages/global/AccountListPage.cpp`
+
 - `on_actionAddOffline_triggered()`: no requirement for a Microsoft account
   or any cloud account; native Prism offline creation restored.
 
-### `launcher/minecraft/auth/AccountListPage.cpp` - not changed.
+### `launcher/minecraft/auth/AccountListPage.cpp` - not changed
 
 ### `launcher/minecraft/MojangVersionFormat.cpp`
+
 - `readVersionProperties()` now recognizes the 1.13+ Mojang `arguments`
   object. When `arguments.game` is present and no legacy
   `minecraftArguments` string exists, the unconditional string entries are
@@ -116,6 +123,7 @@
   and legacy shapes.
 
 ### `launcher/minecraft/MinecraftInstance.cpp` - not changed
+
 (no network/cloud requirement in `createLaunchTask`; verified). NOTE from
 audit: `session->launchMode != LaunchMode::Offline` in `createLaunchTask`
 adds `ClaimAccount` + `createUpdateTask()`; offline-only uses
@@ -123,11 +131,13 @@ adds `ClaimAccount` + `createUpdateTask()`; offline-only uses
 `LaunchController`, not here.
 
 ### `launcher/launch/LaunchTask.cpp`
+
 - Comment only: offline launching requires no internet/cloud; local checks
   still apply; network steps self-skip when assets already exist. **No
   behavioral change** (no cloud checks existed).
 
 ### Offline-only accounts need no Microsoft account (fixed)
+
 `LaunchController::decideLaunchMode()` now builds `accountToCheck` with an
 explicit `AccountType::Offline` branch: an offline-only account is used
 directly (not replaced by an online account), returns `LaunchMode::Offline`
@@ -189,7 +199,7 @@ launched the installed `Fabulously Optimized` (Minecraft 26.3, Fabric) instance
 with `teslalauncher --launch "Fabulously Optimized"`. The game log
 `.../minecraft/logs/latest.log` then reported:
 
-```
+```text
 [16:21:45] [Render thread/INFO]: Setting user: T_RexXxXxXxXx
 ```
 

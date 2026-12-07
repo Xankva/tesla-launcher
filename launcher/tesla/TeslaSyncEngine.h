@@ -18,14 +18,15 @@
 
 #pragma once
 
+#include <QDateTime>
+#include <QDir>
+#include <QHash>
+#include <QList>
+#include <QMap>
 #include <QObject>
 #include <QString>
-#include <QDateTime>
-#include <QHash>
-#include <QMap>
-#include <QList>
-#include <memory>
 #include <functional>
+#include <memory>
 
 class TeslaAuthManager;
 class MinecraftInstance;

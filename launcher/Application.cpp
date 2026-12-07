@@ -59,6 +59,13 @@
 #include "ui/dialogs/ProgressDialog.h"
 #include "ui/instanceview/AccessibleInstanceView.h"
 
+#include "tesla/BackgroundSyncManager.h"
+#include "tesla/LocalSyncDatabase.h"
+#include "tesla/TeslaAuthManager.h"
+#include "tesla/TeslaPlaytimeSync.h"
+#include "tesla/TeslaSyncEngine.h"
+#include "tesla/TrayManager.h"
+#include "ui/dialogs/ExitWaitDialog.h"
 #include "ui/pages/BasePageProvider.h"
 #include "ui/pages/global/APIPage.h"
 #include "ui/pages/global/AccountListPage.h"
@@ -70,13 +77,6 @@
 #include "ui/pages/global/MinecraftPage.h"
 #include "ui/pages/global/ProxyPage.h"
 #include "ui/pages/global/TeslaCloudPage.h"
-#include "ui/dialogs/ExitWaitDialog.h"
-#include "tesla/TeslaAuthManager.h"
-#include "tesla/TeslaSyncEngine.h"
-#include "tesla/LocalSyncDatabase.h"
-#include "tesla/TrayManager.h"
-#include "tesla/BackgroundSyncManager.h"
-#include "tesla/TeslaPlaytimeSync.h"
 
 #include "ui/setupwizard/AutoJavaWizardPage.h"
 #include "ui/setupwizard/JavaWizardPage.h"
@@ -103,9 +103,8 @@
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QDir>
-#include <QFileInfo>
 #include <QElapsedTimer>
-#include <QThread>
+#include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QIcon>
 #include <QLibraryInfo>
@@ -116,6 +115,7 @@
 #include <QStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
+#include <QThread>
 #include <QTranslator>
 #include <QWindow>
 #include <atomic>
@@ -329,7 +329,7 @@ std::tuple<QDateTime, QString, QString, QString, QString> readLockFile(const QSt
  * token cancels the watchdog (e.g. the user aborted an exit drain); cancelling
  * also allows a later quit path to arm its own watchdog.
  */
-std::atomic<bool> g_forcedExitScheduled{false};
+std::atomic<bool> g_forcedExitScheduled{ false };
 
 using ForcedExitToken = std::shared_ptr<std::atomic<bool>>;
 
@@ -1047,10 +1047,8 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
     m_authManager->initialize();
 
     // Update auth manager when API URL setting changes
-    connect(m_settings->getSetting("TeslaCloudApiUrl").get(), &Setting::SettingChanged,
-            this, [this](const Setting&, const QVariant& value) {
-                m_authManager->setApiBaseUrl(value.toUrl());
-            });
+    connect(m_settings->getSetting("TeslaCloudApiUrl").get(), &Setting::SettingChanged, this,
+            [this](const Setting&, const QVariant& value) { m_authManager->setApiBaseUrl(value.toUrl()); });
 
     // Tesla Sync Engine
     m_syncEngine = std::make_unique<TeslaSyncEngine>(m_authManager.get(), this);
@@ -1131,17 +1129,14 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
     // dependent; the launcher runs fine without it.
     m_trayManager = std::make_unique<TeslaSync::TrayManager>(this);
     if (m_trayManager->initialize()) {
-        connect(m_trayManager.get(), &TeslaSync::TrayManager::openLauncherRequested, this, [this]() {
-            showMainWindow(false);
-        });
+        connect(m_trayManager.get(), &TeslaSync::TrayManager::openLauncherRequested, this, [this]() { showMainWindow(false); });
         connect(m_trayManager.get(), &TeslaSync::TrayManager::syncNowRequested, this, [this]() {
             if (m_backgroundSync) {
                 m_backgroundSync->syncAllNow();
             }
         });
-        connect(m_trayManager.get(), &TeslaSync::TrayManager::settingsRequested, this, [this]() {
-            ShowGlobalSettings(m_mainWindow, "tesla_cloud");
-        });
+        connect(m_trayManager.get(), &TeslaSync::TrayManager::settingsRequested, this,
+                [this]() { ShowGlobalSettings(m_mainWindow, "tesla_cloud"); });
         connect(m_trayManager.get(), &TeslaSync::TrayManager::exitRequested, this, [this]() {
             // User explicitly requested exit from the tray. requestExit()
             // stops background sync, flushes the local database and ends
@@ -1940,8 +1935,7 @@ void Application::messageReceived(const QByteArray& message)
         if (command == "import") {
             QString url = received.args["url"];
             const auto scheme = normalizeImportUrl(url).scheme();
-            isLoginAtempt = !url.isEmpty() &&
-                            (scheme == BuildConfig.LAUNCHER_APP_BINARY_NAME || scheme == QStringLiteral("prismlauncher"));
+            isLoginAtempt = !url.isEmpty() && (scheme == BuildConfig.LAUNCHER_APP_BINARY_NAME || scheme == QStringLiteral("prismlauncher"));
         }
         if (!isLoginAtempt) {
             qDebug() << "Received message" << message << "while still initializing. It will be ignored.";
@@ -2148,8 +2142,7 @@ void Application::setLaunchAtStartup(bool enabled)
     m_settings->set("LaunchAtStartup", enabled);
 #if defined(Q_OS_WIN)
     // Windows: per-user Run key.
-    QSettings runKey(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
-                     QSettings::NativeFormat);
+    QSettings runKey(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"), QSettings::NativeFormat);
     if (enabled) {
         runKey.setValue(QStringLiteral("TeslaLauncher"), QStringLiteral("\"%1\" --minimized").arg(QCoreApplication::applicationFilePath()));
     } else {
@@ -2165,13 +2158,13 @@ void Application::setLaunchAtStartup(bool enabled)
         if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             const QString exec = QCoreApplication::applicationFilePath();
             f.write(QString(QStringLiteral("[Desktop Entry]\n"
-                                            "Type=Application\n"
-                                            "Name=TeslaLauncher\n"
-                                            "Comment=Minecraft launcher with cloud sync\n"
-                                            "Exec=\"%1\" --minimized\n"
-                                            "X-GNOME-Autostart-enabled=true\n"))
-                         .arg(exec)
-                         .toUtf8());
+                                           "Type=Application\n"
+                                           "Name=TeslaLauncher\n"
+                                           "Comment=Minecraft launcher with cloud sync\n"
+                                           "Exec=\"%1\" --minimized\n"
+                                           "X-GNOME-Autostart-enabled=true\n"))
+                        .arg(exec)
+                        .toUtf8());
             f.close();
         }
     } else {
@@ -2221,9 +2214,7 @@ bool Application::requestExit(int exitCode)
     if (!pendingEmpty && m_mainWindow) {
         m_exitDialog = new TeslaSync::ExitWaitDialog(m_mainWindow);
         bool cancelled = false;
-        connect(m_exitDialog, &TeslaSync::ExitWaitDialog::cancelRequested, m_exitDialog, [&]() {
-            cancelled = true;
-        });
+        connect(m_exitDialog, &TeslaSync::ExitWaitDialog::cancelRequested, m_exitDialog, [&]() { cancelled = true; });
 
         // Show the drain progress until done or cancelled. The launcher's
         // sync engine uses nested event loops; pumping events here keeps the

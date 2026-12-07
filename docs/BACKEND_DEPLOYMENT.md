@@ -6,7 +6,7 @@ This guide covers deploying the TeslaLauncher backend API, database, and storage
 
 ## Architecture
 
-```
+```text
 ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
 │   Client    │────▶│    Nginx    │────▶│  FastAPI    │
 │ (Launcher)  │     │  (Proxy)    │     │   (API)     │
@@ -41,9 +41,10 @@ docker-compose up -d
 ```
 
 Access:
-- API: http://localhost:8000
-- API Docs: http://localhost:8000/docs
-- MinIO Console: http://localhost:9001
+
+- API: <http://localhost:8000>
+- API Docs: <http://localhost:8000/docs>
+- MinIO Console: <http://localhost:9001>
 
 ## Production Deployment
 
@@ -130,7 +131,7 @@ docker-compose logs -f api
 ## Environment Variables
 
 | Variable | Description | Default |
-|----------|-------------|---------|
+| ---------- | ------------- | --------- |
 | `DB_PASSWORD` | PostgreSQL password | Required |
 | `MINIO_ROOT_USER` | MinIO admin user | teslalauncher |
 | `MINIO_ROOT_PASSWORD` | MinIO admin password | Required |
@@ -147,6 +148,7 @@ docker-compose logs -f api
 ## Monitoring
 
 ### Health Checks
+
 ```bash
 # API health
 curl https://teslalauncher-api.onrender.com/health
@@ -159,6 +161,7 @@ curl -f http://localhost:9000/minio/health/live
 ```
 
 ### Logs
+
 ```bash
 # All services
 docker-compose logs -f
@@ -170,7 +173,9 @@ docker-compose logs -f minio
 ```
 
 ### Metrics (Prometheus)
+
 Add to `docker-compose.yml`:
+
 ```yaml
 prometheus:
   image: prom/prometheus
@@ -183,12 +188,14 @@ prometheus:
 ## Backup & Recovery
 
 ### Automated Backups
+
 ```bash
 # Add to crontab
 0 2 * * * /opt/teslalauncher/scripts/backup.sh
 ```
 
 Backup script (`scripts/backup.sh`):
+
 ```bash
 #!/bin/bash
 BACKUP_DIR="/backups/$(date +%Y%m%d)"
@@ -205,6 +212,7 @@ find /backups -type d -mtime +30 -exec rm -rf {} \;
 ```
 
 ### Recovery
+
 ```bash
 # Stop services
 docker-compose stop api
@@ -222,6 +230,7 @@ docker-compose start api
 ## Scaling
 
 ### Horizontal Scaling (API)
+
 ```yaml
 # docker-compose.yml
 services:
@@ -232,11 +241,13 @@ services:
 ```
 
 ### Database Scaling
+
 - Read replicas for query distribution
 - Connection pooling (PgBouncer)
 - Partitioning for large tables
 
 ### Storage Scaling
+
 - MinIO distributed mode (4+ nodes)
 - Erasure coding for durability
 - Multiple buckets for isolation
@@ -244,6 +255,7 @@ services:
 ## Maintenance
 
 ### Updates
+
 ```bash
 # Pull latest images
 docker-compose pull
@@ -256,6 +268,7 @@ docker-compose up -d --no-deps api
 ```
 
 ### Database Maintenance
+
 ```bash
 # Vacuum analyze (weekly)
 docker-compose exec postgres psql -U teslalauncher -c "VACUUM ANALYZE;"
@@ -265,6 +278,7 @@ docker-compose exec postgres psql -U teslalauncher -c "REINDEX DATABASE teslalau
 ```
 
 ### MinIO Maintenance
+
 ```bash
 # Heal corrupted objects
 docker-compose exec minio mc admin heal minio/teslalauncher-instances
@@ -278,7 +292,7 @@ docker-compose exec minio mc admin info minio
 ### Common Issues
 
 | Issue | Solution |
-|-------|----------|
+| ------- | ---------- |
 | API returns 502 | Check API logs, ensure DB/MinIO healthy |
 | DB connection refused | Verify postgres container running, check password |
 | MinIO upload fails | Check bucket exists, credentials correct |
@@ -286,6 +300,7 @@ docker-compose exec minio mc admin info minio
 | Rate limited | Check nginx rate limits, adjust if needed |
 
 ### Debug Mode
+
 ```bash
 # Enable debug logging
 echo "LOG_LEVEL=DEBUG" >> .env
@@ -295,6 +310,7 @@ docker-compose restart api
 ## Security Hardening
 
 ### Firewall
+
 ```bash
 # Only allow necessary ports
 ufw allow 22/tcp    # SSH
@@ -304,6 +320,7 @@ ufw enable
 ```
 
 ### Fail2Ban
+
 ```bash
 # Install
 apt install fail2ban
@@ -320,6 +337,7 @@ systemctl restart fail2ban
 ```
 
 ### Database Security
+
 ```sql
 -- Revoke public schema access
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
@@ -331,10 +349,10 @@ ALTER TABLE instances ENABLE ROW LEVEL SECURITY;
 
 ## Support
 
-- **Documentation**: https://teslalauncher.com/docs
-- **Issues**: https://github.com/TeslaLauncher/TeslaLauncher/issues
-- **Discord**: https://teslalauncher.com/discord
-- **Email**: support@teslalauncher.com
+- **Documentation**: <https://teslalauncher.com/docs>
+- **Issues**: <https://github.com/TeslaLauncher/TeslaLauncher/issues>
+- **Discord**: <https://teslalauncher.com/discord>
+- **Email**: <support@teslalauncher.com>
 
 ---
 

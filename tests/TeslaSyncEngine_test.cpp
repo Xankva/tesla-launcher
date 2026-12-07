@@ -16,21 +16,20 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <QtTest/QtTest>
-#include <QTemporaryDir>
-#include <QFile>
-#include <QDir>
-#include <QDateTime>
-#include <QFileInfo>
 #include "../launcher/tesla/TeslaSyncEngine.h"
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QtTest/QtTest>
 #include "../launcher/tesla/TeslaConflictResolver.h"
 #include "../launcher/tesla/TeslaValidator.h"
 
-class TeslaSyncEngineTest : public QObject
-{
+class TeslaSyncEngineTest : public QObject {
     Q_OBJECT
 
-private slots:
+   private slots:
     void initTestCase();
     void cleanupTestCase();
     void testManifestGeneration();
@@ -43,7 +42,7 @@ private slots:
     void testRenameDetectionLocalSide();
     void testHashCache();
 
-private:
+   private:
     QTemporaryDir* m_tempDir = nullptr;
     QString m_testInstanceRoot;
 };
@@ -186,7 +185,8 @@ void TeslaSyncEngineTest::testRenameDetectionLocalSide()
     QVERIFY(plan.conflicts.isEmpty());
 }
 
-void TeslaSyncEngineTest::testSyncPlanCreation(){
+void TeslaSyncEngineTest::testSyncPlanCreation()
+{
     // Create test manifests
     TeslaSync::Manifest local, remote, baseline;
 
@@ -215,16 +215,16 @@ void TeslaSyncEngineTest::testSyncPlanCreation(){
     TeslaSync::FileEntry entry3 = entry1;
     entry3.checksum = "aaa";  // Baseline matches local
 
-    local.files = {entry1};
-    remote.files = {entry2};
-    baseline.files = {entry3};
+    local.files = { entry1 };
+    remote.files = { entry2 };
+    baseline.files = { entry3 };
 
     // Test sync plan creation
     TeslaSyncEngine engine(nullptr);
-    
+
     // Populate baseline cache for three-way diff
     engine.setBaselineManifestForTest("test_instance", 1, baseline);
-    
+
     TeslaSync::SyncPlan plan = engine.createSyncPlan(local, remote, 1);
 
     // Should detect remote modification (only remote changed from baseline)
@@ -247,9 +247,9 @@ void TeslaSyncEngineTest::testSyncPlanCreation(){
     TeslaSync::FileEntry baselineEntry2 = entry1;
     baselineEntry2.checksum = "aaa";
 
-    local2.files = {localEntry2};
-    remote2.files = {remoteEntry2};
-    baseline2.files = {baselineEntry2};
+    local2.files = { localEntry2 };
+    remote2.files = { remoteEntry2 };
+    baseline2.files = { baselineEntry2 };
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline2);
     TeslaSync::SyncPlan plan2 = engine.createSyncPlan(local2, remote2, 1);
@@ -273,9 +273,9 @@ void TeslaSyncEngineTest::testSyncPlanCreation(){
     TeslaSync::FileEntry baselineEntry3 = entry1;
     baselineEntry3.checksum = "baseline_hash";
 
-    local3.files = {localEntry3};
-    remote3.files = {remoteEntry3};
-    baseline3.files = {baselineEntry3};
+    local3.files = { localEntry3 };
+    remote3.files = { remoteEntry3 };
+    baseline3.files = { baselineEntry3 };
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline3);
     TeslaSync::SyncPlan plan3 = engine.createSyncPlan(local3, remote3, 1);
@@ -308,9 +308,9 @@ void TeslaSyncEngineTest::testConflictDetection()
     TeslaSync::FileEntry baselineEntry = localEntry;
     baselineEntry.checksum = "baseline_hash";
 
-    local.files = {localEntry};
-    remote.files = {remoteEntry};
-    baseline.files = {baselineEntry};
+    local.files = { localEntry };
+    remote.files = { remoteEntry };
+    baseline.files = { baselineEntry };
 
     QList<TeslaSync::ConflictInfo> conflicts = resolver.detectConflicts(local, remote, baseline);
 
@@ -336,8 +336,7 @@ void TeslaSyncEngineTest::testThreeWayMerge()
 
     // Both modified different lines - should be clean merge in real implementation
     // Our simple implementation marks as conflict
-    QVERIFY(mergeResult == TeslaConflictResolver::MergeResult::Conflict ||
-            mergeResult == TeslaConflictResolver::MergeResult::CleanMerge);
+    QVERIFY(mergeResult == TeslaConflictResolver::MergeResult::Conflict || mergeResult == TeslaConflictResolver::MergeResult::CleanMerge);
 
     // Test case where only local changed
     QString remoteUnchanged = base;

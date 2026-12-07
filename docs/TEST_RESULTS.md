@@ -24,9 +24,8 @@ returned by `erase()` and defers re-insertion until after iteration. Verified:
 - Normal run: alive after 20 s (timeout kill, exit 124 — not 139).
 - `LauncherTests`: 29/29 suites still pass.
 
-
 | Suite | Result |
-|---|---|
+| --- | --- |
 | FileSystem_test | PASS |
 | GZip_test | PASS |
 | GradleSpecifier_test | PASS |
@@ -67,22 +66,29 @@ Repeated offscreen runs of `./build/teslalauncher` against `uvicorn` on
 - Revision sequencing: commits now report `committing revision N+1 baseline N`
   and the backend answers 201; no `Revision mismatch` 409s after the fix
   (`revision = max(remote, baseline) + 1`).
+
 - Concurrent syncs (auto-sync + startup-pull + fs-change) coalesce: log shows
   `incremental sync already in flight ... coalescing` and a single commit.
+
 - No-op passes: `no changes ... revision N already up to date`; a launch no
   longer creates a revision when nothing changed.
+
 - Local deletion propagation: a probe file uploaded as revision 10 was
   deleted locally; the next run committed revision 11 (179 files) and did
   **not** re-download the file (was revision 10/180 before the plan fix).
+
 - Rate limiting: a 12 s run logged 6 `/api/v1/auth/me` calls and **0** HTTP 429
   responses (previously a 429 storm marked the account Offline).
+
 - Parallel transfers: a full incremental cycle (373 manifest entries) committed
   in **~23 s** against the hosted backend, versus 10-20 min sequential.
+
 - Token recovery: a stale token from a previous backend is detected (401),
   marked rejected, and re-issued automatically on the next Minecraft auth; a
   follow-up run showed **0** 401 responses.
 
 Notable fixes made while getting the suite green:
+
 - `TeslaPlaytimeSync::saveLocalSessions` persisted a session twice when it was present in both the active and completed maps (duplicate UUIDs on reload). Fixed with a UUID-deduplicated write.
 - Playtime persistence silently failed when the data directory did not exist (first run). Directory is now created.
 
@@ -96,7 +102,7 @@ per IP stays; signed-in traffic gets 6000/60 s keyed by JWT subject, so NATed
 devices and sync bursts are not merged into one bucket).
 
 | Suite | Result |
-|---|---|
+| --- | --- |
 | test_health.py | PASS |
 | test_auth_flow.py | PASS (13 checks: register/login/refresh/me/logout, Microsoft flow) |
 | test_sync_chain.py | PASS (6 checks: snapshot chain parent+generation, stale-baseline 409, tombstone roundtrip, malicious path rejection, storage quota, instance storage reporting) |
@@ -121,11 +127,12 @@ devices and sync bursts are not merged into one bucket).
 **Root cause of the exit hang:** Qt's shutdown waits for the global `QThreadPool`. A cloud sync worker blocked in a network loop (or a nested event loop that keeps dispatching timers after `aboutToQuit`) keeps the process alive after `quit()`/`exit()`. Reproduced in isolation with a minimal Qt program that starts a 20 s pool worker and quits:
 
 | Variant | Process lifetime |
-|---|---|
+| --- | --- |
 | `quit()` only | **20017 ms** (waited for the worker) |
 | `quit()` + detached watchdog | **3011 ms** |
 
 **Fixes:**
+
 - `Application`: a detached watchdog thread (`scheduleForcedExit`/`cancelForcedExit`) guarantees termination; tray Exit arms 3 s before `requestExit()`, every other quit path arms 5 s from `aboutToQuit`. The tray path still runs `requestExit()` first, so background sync stops, the local DB is flushed and playtime sessions are ended.
 - `TeslaSync::TimeoutNetworkAccessManager` applies a 30 s inactivity timeout to every cloud request (auth manager + all sync workers), so a stalled backend can no longer block a worker forever. Requests that set their own timeout are untouched.
 
@@ -134,6 +141,7 @@ devices and sync bursts are not merged into one bucket).
 **Sync status:** the instance list now renders `Syncing…` while an incremental sync is in flight (new `SyncStatusSyncingRole`), the engine emits a state change when a sync starts and when it finishes (success or failure), and `Application` schedules a debounced (1.5 s) `refreshInstanceSyncStates()` after each incremental sync so the list converges to the backend's authoritative state. Full `LauncherTests` sweep after these changes: **29/29 suites, 0 failures**. Live visual verification was not possible here without the user's cloud credentials; the model/engine paths are covered by the suite.
 
 **Status glitches follow-up (2026-12-06):**
+
 - Navbar flicker: the 2 s connectivity timer overwrote the progress text set by `onTeslaSyncProgress` (alternating "Syncing x/y files" ↔ "Connected"). `updateTeslaSyncStatus()` now leaves the label alone while `TeslaSyncEngine::isSyncing()` reports an active transfer.
 - Stuck "Syncing…": in-flight entries are now token-owned (a finishing sync only clears its own entry; nested event loops can no longer remove someone else's), and an entry older than 30 min stops being displayed as in flight (it stays for coalescing). Together with the 30 s request timeout this bounds the worst case.
 - Full `LauncherTests` sweep after the change: **29/29 suites, 0 failures**.
@@ -147,10 +155,12 @@ uploaded file 3 (initiate + PUT + complete). Changes made:
 - Transfer concurrency raised from 8 to 16 workers (separate phases for
   downloads and small uploads; multipart stays sequential because it uses the
   local DB).
+
 - Local scans no longer re-hash unchanged files: `modified_at` is persisted in
   the base manifest and a file whose size and mtime match reuses its previous
   SHA-256 (`calculateFileHashCached`). The post-transfer rescan reuses the first
   scan as its cache, so a no-op sync hashes (almost) nothing twice.
+
 - New `testHashCache` covers cache hit, stale size and stale mtime → 29/29
   suites pass.
 

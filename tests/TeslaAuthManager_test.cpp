@@ -16,19 +16,18 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <QtTest/QtTest>
-#include <QSignalSpy>
+#include "../launcher/tesla/TeslaAuthManager.h"
 #include <QJsonDocument>
 #include <QJsonObject>
-#include "../launcher/tesla/TeslaAuthManager.h"
+#include <QSignalSpy>
+#include <QtTest/QtTest>
 #include "../launcher/tesla/TeslaAccount.h"
 #include "../launcher/tesla/TeslaDevice.h"
 
-class TeslaAuthManagerTest : public QObject
-{
+class TeslaAuthManagerTest : public QObject {
     Q_OBJECT
 
-private slots:
+   private slots:
     void initTestCase();
     void cleanupTestCase();
     void testLoginSuccess();
@@ -40,7 +39,7 @@ private slots:
     void testCredentialsPersistence();
     void testMicrosoftAccountIdentity();
 
-private:
+   private:
     TeslaAuthManager* m_authManager = nullptr;
 };
 

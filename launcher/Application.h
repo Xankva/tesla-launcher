@@ -63,7 +63,7 @@ class HttpMetaCache;
 namespace Meta {
 class Index;
 class MetadataResolver;
-}
+}  // namespace Meta
 class SettingsObject;
 class InstanceList;
 class AccountList;
@@ -87,7 +87,7 @@ class TrayManager;
 class BackgroundSyncManager;
 class ExitWaitDialog;
 class LocalSyncDatabase;
-}
+}  // namespace TeslaSync
 
 class TeslaPlaytimeSync;
 

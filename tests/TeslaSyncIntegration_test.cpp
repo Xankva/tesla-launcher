@@ -16,22 +16,21 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <QtTest/QtTest>
-#include <QTemporaryDir>
-#include <QFile>
-#include <QDir>
-#include <QDateTime>
 #include <QCoreApplication>
-#include "../launcher/tesla/TeslaSyncEngine.h"
-#include "../launcher/tesla/TeslaConflictResolver.h"
-#include "../launcher/tesla/TeslaValidator.h"
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QtTest/QtTest>
 #include "../launcher/minecraft/MinecraftInstance.h"
+#include "../launcher/tesla/TeslaConflictResolver.h"
+#include "../launcher/tesla/TeslaSyncEngine.h"
+#include "../launcher/tesla/TeslaValidator.h"
 
-class TeslaSyncIntegrationTest : public QObject
-{
+class TeslaSyncIntegrationTest : public QObject {
     Q_OBJECT
 
-private slots:
+   private slots:
     void initTestCase();
     void cleanupTestCase();
     void testFileHashing();
@@ -46,7 +45,7 @@ private slots:
     void testEmptyDirectoryPreservation();
     void testUnicodeFilenames();
 
-private:
+   private:
     QTemporaryDir* m_tempDir = nullptr;
     QString m_testInstanceRoot;
     MinecraftInstance* m_testInstance = nullptr;
@@ -200,9 +199,9 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     TeslaSync::FileEntry baselineEntry = localEntry;
     baselineEntry.checksum = "baseline_hash";
 
-    local.files = {localEntry};
-    remote.files = {remoteEntry};
-    baseline.files = {baselineEntry};
+    local.files = { localEntry };
+    remote.files = { remoteEntry };
+    baseline.files = { baselineEntry };
 
     // Test sync plan creation with three-way diff
     engine.setBaselineManifestForTest("test_instance", 1, baseline);
@@ -219,7 +218,7 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     baseline2.instanceId = "test_instance";
 
     TeslaSync::FileEntry localEntry2 = localEntry;
-    localEntry2.checksum = "baseline_hash"; // matches baseline
+    localEntry2.checksum = "baseline_hash";  // matches baseline
 
     TeslaSync::FileEntry remoteEntry2 = localEntry;
     remoteEntry2.checksum = "remote_hash";
@@ -227,9 +226,9 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     TeslaSync::FileEntry baselineEntry2 = localEntry;
     baselineEntry2.checksum = "baseline_hash";
 
-    local2.files = {localEntry2};
-    remote2.files = {remoteEntry2};
-    baseline2.files = {baselineEntry2};
+    local2.files = { localEntry2 };
+    remote2.files = { remoteEntry2 };
+    baseline2.files = { baselineEntry2 };
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline2);
     TeslaSync::SyncPlan plan2 = engine.createSyncPlan(local2, remote2, 1);
@@ -249,14 +248,14 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     localEntry3.checksum = "local_hash";
 
     TeslaSync::FileEntry remoteEntry3 = localEntry;
-    remoteEntry3.checksum = "baseline_hash"; // matches baseline
+    remoteEntry3.checksum = "baseline_hash";  // matches baseline
 
     TeslaSync::FileEntry baselineEntry3 = localEntry;
     baselineEntry3.checksum = "baseline_hash";
 
-    local3.files = {localEntry3};
-    remote3.files = {remoteEntry3};
-    baseline3.files = {baselineEntry3};
+    local3.files = { localEntry3 };
+    remote3.files = { remoteEntry3 };
+    baseline3.files = { baselineEntry3 };
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline3);
     TeslaSync::SyncPlan plan3 = engine.createSyncPlan(local3, remote3, 1);
@@ -280,7 +279,7 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     remoteEntry4.modifiedAt = QDateTime::currentDateTimeUtc();
 
     local4.files = {};
-    remote4.files = {remoteEntry4};
+    remote4.files = { remoteEntry4 };
     baseline4.files = {};
 
     TeslaSync::SyncPlan plan4 = engine.createSyncPlan(local4, remote4, 1);
@@ -303,9 +302,9 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     localEntry5.checksum = "old_hash";
     localEntry5.modifiedAt = QDateTime::currentDateTimeUtc();
 
-    local5.files = {localEntry5};
+    local5.files = { localEntry5 };
     remote5.files = {};
-    baseline5.files = {localEntry5}; // baseline matches local
+    baseline5.files = { localEntry5 };  // baseline matches local
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline5);
     TeslaSync::SyncPlan plan5 = engine.createSyncPlan(local5, remote5, 1);
@@ -322,14 +321,14 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     baseline6.instanceId = "test_instance";
 
     TeslaSync::FileEntry localEntry6 = localEntry5;
-    localEntry6.checksum = "local_hash"; // different from baseline
+    localEntry6.checksum = "local_hash";  // different from baseline
 
     TeslaSync::FileEntry baselineEntry6 = localEntry5;
     baselineEntry6.checksum = "baseline_hash";
 
-    local6.files = {localEntry6};
+    local6.files = { localEntry6 };
     remote6.files = {};
-    baseline6.files = {baselineEntry6};
+    baseline6.files = { baselineEntry6 };
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline6);
     TeslaSync::SyncPlan plan6 = engine.createSyncPlan(local6, remote6, 1);
@@ -349,8 +348,8 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     remote7.instanceId = "test_instance";
     baseline7.instanceId = "test_instance";
     local7.files = {};
-    remote7.files = {localEntry5};
-    baseline7.files = {localEntry5};  // remote still matches baseline
+    remote7.files = { localEntry5 };
+    baseline7.files = { localEntry5 };  // remote still matches baseline
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline7);
     TeslaSync::SyncPlan plan7 = engine.createSyncPlan(local7, remote7, 1);
@@ -368,8 +367,8 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     TeslaSync::FileEntry remoteEntry8 = localEntry5;
     remoteEntry8.checksum = "remote_changed_hash";
     local8.files = {};
-    remote8.files = {remoteEntry8};
-    baseline8.files = {localEntry5};
+    remote8.files = { remoteEntry8 };
+    baseline8.files = { localEntry5 };
 
     engine.setBaselineManifestForTest("test_instance", 1, baseline8);
     TeslaSync::SyncPlan plan8 = engine.createSyncPlan(local8, remote8, 1);
@@ -403,9 +402,9 @@ void TeslaSyncIntegrationTest::testConflictDetection_ThreeWay()
     TeslaSync::FileEntry baselineEntry = localEntry;
     baselineEntry.checksum = "baseline_hash";
 
-    local.files = {localEntry};
-    remote.files = {remoteEntry};
-    baseline.files = {baselineEntry};
+    local.files = { localEntry };
+    remote.files = { remoteEntry };
+    baseline.files = { baselineEntry };
 
     QList<TeslaSync::ConflictInfo> conflicts = resolver.detectConflicts(local, remote, baseline);
 
@@ -431,9 +430,9 @@ void TeslaSyncIntegrationTest::testConflictDetection_ThreeWay()
     TeslaSync::FileEntry baselineEntry2 = localEntry;
     baselineEntry2.checksum = "baseline_hash";
 
-    local2.files = {localEntry2};
-    remote2.files = {remoteEntry2};
-    baseline2.files = {baselineEntry2};
+    local2.files = { localEntry2 };
+    remote2.files = { remoteEntry2 };
+    baseline2.files = { baselineEntry2 };
 
     QList<TeslaSync::ConflictInfo> conflicts2 = resolver.detectConflicts(local2, remote2, baseline2);
 
@@ -450,7 +449,7 @@ void TeslaSyncIntegrationTest::testConflictDetection_ThreeWay()
 
     local3.files = {};
     remote3.files = {};
-    baseline3.files = {baselineEntry3};
+    baseline3.files = { baselineEntry3 };
 
     QList<TeslaSync::ConflictInfo> conflicts3 = resolver.detectConflicts(local3, remote3, baseline3);
 
@@ -471,8 +470,7 @@ void TeslaSyncIntegrationTest::testThreeWayMerge()
     auto mergeResult = resolver.threeWayMerge(base, local, remote, result, conflicts);
 
     // Both modified different lines - our simple implementation marks as conflict
-    QVERIFY(mergeResult == TeslaConflictResolver::MergeResult::Conflict ||
-            mergeResult == TeslaConflictResolver::MergeResult::CleanMerge);
+    QVERIFY(mergeResult == TeslaConflictResolver::MergeResult::Conflict || mergeResult == TeslaConflictResolver::MergeResult::CleanMerge);
 
     // Test case where only local changed
     QString remoteUnchanged = base;
@@ -579,7 +577,7 @@ void TeslaSyncIntegrationTest::testSymlinkHandling()
         TeslaSync::FileEntry entry;
         entry.type = TeslaSync::FileType::Symlink;
         entry.size = 0;
-        entry.checksum = "EXTERNAL_SYMLINK"; // External symlinks get this marker
+        entry.checksum = "EXTERNAL_SYMLINK";  // External symlinks get this marker
 
         QVERIFY(entry.type == TeslaSync::FileType::Symlink);
         QCOMPARE(entry.checksum, "EXTERNAL_SYMLINK");

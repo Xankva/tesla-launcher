@@ -26,6 +26,7 @@
 #include <memory>
 #include "TeslaAuthManager.h"
 #include <QJsonObject>
+#include <QTimer>
 
 class MinecraftInstance;
 

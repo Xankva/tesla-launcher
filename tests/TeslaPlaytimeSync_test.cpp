@@ -16,18 +16,17 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <QtTest/QtTest>
-#include <QSignalSpy>
+#include "../launcher/tesla/TeslaPlaytimeSync.h"
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
-#include "../launcher/tesla/TeslaPlaytimeSync.h"
+#include <QSignalSpy>
+#include <QtTest/QtTest>
 #include "../launcher/tesla/TeslaAuthManager.h"
 
-class MockAuthManager : public TeslaAuthManager
-{
+class MockAuthManager : public TeslaAuthManager {
     Q_OBJECT
-public:
+   public:
     MockAuthManager(QObject* parent = nullptr) : TeslaAuthManager(parent) {}
 
     bool isAuthenticated() const override { return m_authenticated; }
@@ -35,7 +34,7 @@ public:
     void setAuthenticated(bool auth) { m_authenticated = auth; }
     void setDeviceId(const QString& id) { m_deviceId = id; }
 
-private:
+   private:
     bool m_authenticated = false;
     QString m_deviceId = "test-device-uuid";
 };
@@ -47,11 +46,10 @@ struct MockInstanceData {
     QString teslaInstanceId;
 };
 
-class TeslaPlaytimeSyncTest : public QObject
-{
+class TeslaPlaytimeSyncTest : public QObject {
     Q_OBJECT
 
-private slots:
+   private slots:
     void initTestCase();
     void cleanupTestCase();
     void testSessionStartEnd();
@@ -60,7 +58,7 @@ private slots:
     void testDeduplication();
     void testDurationFormatting();
 
-private:
+   private:
     TeslaPlaytimeSync* m_sync = nullptr;
     MockAuthManager* m_mockAuth = nullptr;
     QString m_storageDir;

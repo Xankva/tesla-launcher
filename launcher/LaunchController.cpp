@@ -176,9 +176,9 @@ LaunchDecision LaunchController::decideLaunchMode()
     // downgrading would use a fabricated offline identity instead of your
     // account. Force online mode.
     // Keep a human-readable record of exactly why offline was chosen.
-    qInfo() << "LaunchController: account" << accountToCheck->profileName() << "type" << (int) accountToCheck->accountType()
-            << "state" << (int) state << "ownsMinecraft" << accountToCheck->ownsMinecraft()
-            << "hasProfile" << accountToCheck->hasProfile() << "wantedMode" << (int) m_wantedLaunchMode;
+    qInfo() << "LaunchController: account" << accountToCheck->profileName() << "type" << (int)accountToCheck->accountType() << "state"
+            << (int)state << "ownsMinecraft" << accountToCheck->ownsMinecraft() << "hasProfile" << accountToCheck->hasProfile()
+            << "wantedMode" << (int)m_wantedLaunchMode;
     if (state == AccountState::Unchecked || state == AccountState::Errored || needsRefresh) {
         accountToCheck->refresh();
         state = AccountState::Working;
@@ -225,13 +225,11 @@ LaunchDecision LaunchController::decideLaunchMode()
             // your Microsoft account.
             // A user-selected OFFLINE-ONLY account always launches offline
             // (it has no Microsoft identity); cloud state is irrelevant.
-            const bool offlineOnlyAccount =
-                m_accountToUse && m_accountToUse->accountType() == AccountType::Offline;
-            m_actualLaunchMode = canPlayOnline && !offlineOnlyAccount && m_wantedLaunchMode != LaunchMode::Demo
-                                     ? LaunchMode::Normal
-                                     : LaunchMode::Offline;
-            qInfo() << "LaunchController: launch mode" << (int) m_actualLaunchMode << "(state" << (int) state
-                    << "wanted" << (int) m_wantedLaunchMode << ")";
+            const bool offlineOnlyAccount = m_accountToUse && m_accountToUse->accountType() == AccountType::Offline;
+            m_actualLaunchMode =
+                canPlayOnline && !offlineOnlyAccount && m_wantedLaunchMode != LaunchMode::Demo ? LaunchMode::Normal : LaunchMode::Offline;
+            qInfo() << "LaunchController: launch mode" << (int)m_actualLaunchMode << "(state" << (int)state << "wanted"
+                    << (int)m_wantedLaunchMode << ")";
             return LaunchDecision::Continue;  // All good to go
         }
     }
@@ -349,7 +347,7 @@ void LaunchController::login()
         m_accountToUse->fillSession(m_session);
     }
     qInfo() << "LaunchController: session player=" << m_session->player_name << "type=" << m_session->user_type
-            << "launchMode=" << (int) m_session->launchMode;
+            << "launchMode=" << (int)m_session->launchMode;
 
     // If offline mode is forced (e.g. no owned account) and there is no
     // offline account selected, pick a playable account before falling back

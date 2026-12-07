@@ -5,7 +5,7 @@
 A conflict exists when, for the same path, **base** (the last synchronized snapshot), **local** (this device) and **remote** (the latest cloud snapshot) all differ — or when one side deleted the path while the other modified it:
 
 | Base | Local | Remote | Outcome |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | X | changed | different change | conflict |
 | X | deleted | modified | conflict (delete-vs-modify) |
 | X | modified | deleted | conflict (modify-vs-delete) |
@@ -32,7 +32,7 @@ Concurrent-commit protection adds a second layer: if another device committed wh
 ## Resolution options
 
 | Option | Effect |
-|---|---|
+| --- | --- |
 | Keep local | Local file stays; commit it as the new snapshot state |
 | Keep remote | Download the remote version over the local file |
 | Keep both | Local kept under its name; remote saved as `<name>.<device-or-cloud>.conflict` (both recorded in the conflict record paths) |

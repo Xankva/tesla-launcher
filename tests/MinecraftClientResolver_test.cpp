@@ -16,18 +16,18 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <QTest>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
-#include <QFile>
+#include <QTest>
 #include <optional>
 
+#include <minecraft/Library.h>
+#include <minecraft/MinecraftClientResolver.h>
 #include <minecraft/MojangVersionFormat.h>
 #include <minecraft/OneSixVersionFormat.h>
 #include <minecraft/VersionFile.h>
-#include <minecraft/Library.h>
-#include <minecraft/MinecraftClientResolver.h>
 
 class MinecraftClientResolverTest : public QObject {
     Q_OBJECT
@@ -91,8 +91,7 @@ class MinecraftClientResolverTest : public QObject {
         QVERIFY(vfile->mojangDownloads.contains("client"));
         auto clientDl = vfile->mojangDownloads["client"];
         QVERIFY(clientDl);
-        QCOMPARE(clientDl->url,
-                 QString("https://piston-data.mojang.com/v1/objects/2dc72797acbc1b63fc16a11c4ac393605f453754/client.jar"));
+        QCOMPARE(clientDl->url, QString("https://piston-data.mojang.com/v1/objects/2dc72797acbc1b63fc16a11c4ac393605f453754/client.jar"));
         QCOMPARE(clientDl->sha1, QString("2dc72797acbc1b63fc16a11c4ac393605f453754"));
         QCOMPARE(clientDl->size, 39193383);
     }
@@ -149,10 +148,14 @@ class MinecraftClientResolverTest : public QObject {
         for (const auto& v : versions) {
             if (v.isObject()) {
                 QString id = v.toObject()["id"].toString();
-                if (id == "26.2") found262 = true;
-                if (id == "26.3") found263 = true;
-                if (id == "1.21.4") found1214 = true;
-                if (id == "1.21.5") found1215 = true;
+                if (id == "26.2")
+                    found262 = true;
+                if (id == "26.3")
+                    found263 = true;
+                if (id == "1.21.4")
+                    found1214 = true;
+                if (id == "1.21.5")
+                    found1215 = true;
             }
         }
 

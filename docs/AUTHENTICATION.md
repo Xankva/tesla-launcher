@@ -12,7 +12,7 @@ TeslaLauncher uses **one identity for everything**: the player's Microsoft/Minec
 ## Endpoints
 
 | Endpoint | Purpose |
-|---|---|
+| --- | --- |
 | `POST /api/v1/auth/microsoft` | Exchange a Minecraft access token (verified with Mojang) for backend JWTs |
 | `POST /api/v1/auth/refresh` | Rotate an access token with a refresh token |
 | `POST /api/v1/auth/logout` | Revoke the presented refresh token |

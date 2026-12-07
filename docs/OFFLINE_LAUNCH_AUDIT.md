@@ -77,7 +77,7 @@ re-couple cloud auth to Minecraft launching** in the following places
 (pre-change):
 
 | Location | Coupling |
-|---|---|
+| --- | --- |
 | `Application::launch` `libraryBlocked()` gate | cloud sync must succeed before any launch |
 | `Application::performStartupSync` retry + `m_startupSyncDone` | cloud availability drives `libraryBlocked` |
 | `Application::libraryBlocked()` returns `... m_authManager->isMicrosoftAccount()` | only matters for a Microsoft cloud account |
@@ -219,7 +219,7 @@ The original report had two parts: launches were blocked by cloud sync **and**
 the game appeared to run under an offline identity. Section 1 explains the
 block. This addendum records the separate identity bug found afterwards.
 
-**Evidence that account selection was already correct**
+### Evidence that account selection was already correct
 
 - `~/.local/share/TeslaLauncher/accounts.json` contained exactly one account:
   the Microsoft account `T_RexXxXxXxXx`, active, `ownsMinecraft: true`; no
@@ -257,4 +257,3 @@ has no XUID and Prism's own metadata format omits them). Legacy
 **Verified live:** after rebuilding, a real launch of the installed
 `Fabulously Optimized` instance (Minecraft 26.3) logged
 `Setting user: T_RexXxXxXxXx` in `latest.log` instead of `PlayerNNN`.
-

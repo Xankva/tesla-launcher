@@ -7,7 +7,7 @@ Every durable state change lives in **SQLite** (`LocalSyncDatabase`, WAL journal
 ## What is durable
 
 | State | Where | Recovered by |
-|---|---|---|
+| --- | --- | --- |
 | Instance identity mapping (local ⇄ cloud) | `instance_mapping` | looked up before every sync |
 | Base snapshot reference (last confirmed commit) | `base_snapshot` | three-way merge baseline |
 | Serialized base manifest | `meta` key `base_manifest_<cloudInstanceId>` | three-way merge baseline |
@@ -40,7 +40,7 @@ On launch:
 ## Failure matrix
 
 | Failure | Outcome | Recovery |
-|---|---|---|
+| --- | --- | --- |
 | Crash during scan | No state change (scan is read-only) | Next scan re-runs |
 | Crash during download | Temp file orphaned | Removed/overwritten next sync |
 | Crash during upload | Blob not registered; queue row remains | Retry next sync |

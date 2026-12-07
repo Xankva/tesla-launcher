@@ -13,8 +13,8 @@
 
 ## Platform / environment
 
-7. **System tray availability** — On some Wayland sessions/minimal setups no tray exists; `TrayManager` degrades gracefully (no icon; window close then exits normally).
-8. **JDK requirement for the game-launch jars** — Any JDK ≥ 8; modern JDKs fine (build uses `--release 8`).
+1. **System tray availability** — On some Wayland sessions/minimal setups no tray exists; `TrayManager` degrades gracefully (no icon; window close then exits normally).
+2. **JDK requirement for the game-launch jars** — Any JDK ≥ 8; modern JDKs fine (build uses `--release 8`).
 
 ## Resolved this run (kept for history)
 

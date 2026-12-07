@@ -21,7 +21,7 @@ A manifest describes the complete logical state of one Minecraft instance direct
 ```
 
 | Field | Req | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `instance_id` | yes | Stable Tesla instance key (the client's identity for the instance) |
 | `revision` | yes | Monotonic per-instance revision number; must equal `latest_revision + 1` at commit time, else HTTP 409 |
 | `baseline_revision` | yes | The revision this state was planned against; must equal the current latest at commit time (optimistic concurrency) |
@@ -76,7 +76,7 @@ A commit that removes a path includes the tombstone and omits the path from `fil
 ## Wire protocol
 
 | Operation | Endpoint |
-|---|---|
+| --- | --- |
 | Commit a snapshot | `POST /api/v1/instances/{uuid}/manifest` (v2; also `/by-tesla-id/{id}/manifest` for lookup) |
 | Fetch latest manifest | `GET /api/v1/instances/{uuid}/manifest` or `/by-tesla-id/{id}/manifest` |
 | Fetch a specific revision | `GET /api/v1/instances/{uuid}/manifest?revision=N` |

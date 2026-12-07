@@ -65,7 +65,7 @@ openssl rand -base64 32                                          # DB / MinIO pa
 ## Environment variables (backend, via `.env`)
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `DATABASE_URL` | PostgreSQL URL | `sqlite+aiosqlite:///./teslalauncher.db` for dev |
 | `STORAGE_TYPE` | `minio` | `local` or `minio` |
 | `STORAGE_PATH` | `./storage` | local storage directory |
@@ -81,7 +81,7 @@ Never commit real credentials. Only `.env.example` files are tracked.
 ## Troubleshooting
 
 | Symptom | Fix |
-|---|---|
+| --- | --- |
 | CMake error: `libnbtplusplus does not contain a CMakeLists.txt` | clone the submodule (step 1) |
 | `No CMAKE_Java_COMPILER could be found` | install a JDK or pass `-DCMAKE_Java_COMPILER` / `JAVA_HOME` |
 | `Source option 7 is no longer supported` | fixed in this tree (`--release 8`); rebuild after reconfiguring |

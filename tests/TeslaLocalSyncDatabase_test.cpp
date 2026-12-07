@@ -16,11 +16,11 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <QtTest/QtTest>
 #include <QDir>
 #include <QFileInfo>
-#include <QUuid>
 #include <QTemporaryDir>
+#include <QUuid>
+#include <QtTest/QtTest>
 
 #include "../launcher/tesla/LocalSyncDatabase.h"
 

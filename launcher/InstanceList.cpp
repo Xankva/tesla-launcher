@@ -86,17 +86,15 @@ InstanceList::InstanceList(SettingsObject* settings, const QStringList& instDirs
 
     // Keep the per-instance cloud status fresh without polling the backend.
     if (auto* syncEngine = APPLICATION->syncEngine()) {
-        connect(syncEngine, &TeslaSyncEngine::instanceSyncStateChanged, this,
-                [this](const QString& id, bool, const QDateTime&) {
-                    const QModelIndex idx = getInstanceIndexById(id);
-                    if (idx.isValid()) {
-                        emit dataChanged(idx, idx, { SyncStatusRole, SyncStatusSyncedRole, SyncStatusSyncingRole });
-                    }
-                });
+        connect(syncEngine, &TeslaSyncEngine::instanceSyncStateChanged, this, [this](const QString& id, bool, const QDateTime&) {
+            const QModelIndex idx = getInstanceIndexById(id);
+            if (idx.isValid()) {
+                emit dataChanged(idx, idx, { SyncStatusRole, SyncStatusSyncedRole, SyncStatusSyncingRole });
+            }
+        });
         connect(syncEngine, &TeslaSyncEngine::instanceSyncStatesRefreshed, this, [this]() {
             if (rowCount() > 0) {
-                emit dataChanged(index(0), index(rowCount() - 1),
-                                 { SyncStatusRole, SyncStatusSyncedRole, SyncStatusSyncingRole });
+                emit dataChanged(index(0), index(rowCount() - 1), { SyncStatusRole, SyncStatusSyncedRole, SyncStatusSyncingRole });
             }
         });
     }

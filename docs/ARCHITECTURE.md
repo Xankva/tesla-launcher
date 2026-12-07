@@ -26,7 +26,7 @@ TeslaLauncher = Prism Launcher 12.0.0 (Qt6/C++23 desktop launcher) + a cloud syn
 All cloud subsystems live under `launcher/tesla/` (logic) and `launcher/ui/` (presentation). They are logically separated from Prism core and communicate through Qt signals/slots plus the `Application` service locator.
 
 | Subsystem | Responsibility |
-|---|---|
+| --- | --- |
 | `TeslaAuthManager` | Cloud session lifecycle: sign in with the Minecraft account (Microsoft), token refresh, logout, per-device session persistence. |
 | `TeslaSyncEngine` | Manifest scan/generation, sync plan (three-way), transfer execution (streaming), validation/repair, snapshot commits with optimistic concurrency, per-instance cloud state. |
 | `TeslaConflictResolver` | Three-way conflict materialization: preserve local/remote/base versions, interactive resolution, `keep-both` copies, snapshots, retention. |
@@ -50,7 +50,7 @@ All cloud subsystems live under `launcher/tesla/` (logic) and `launcher/ui/` (pr
 ### 3.1 Identity
 
 | Identifier | Meaning | Persistence |
-|---|---|---|
+| --- | --- | --- |
 | `account_id` | Cloud account UUID (backend-issued) | Backend DB; derived from the Microsoft/Minecraft identity |
 | `device_id` | Per-installation UUID | `LocalSyncDatabase` + backend `devices` |
 | `instance_id` | Stable cloud key (Tesla ID) + backend UUID | Backend DB; client mapping row in `LocalSyncDatabase` |
@@ -92,7 +92,7 @@ Local instance folder names are **not** identities: the backend issues cloud ide
 For every path, compare **base** (last synchronized snapshot), **local** (current scan), **remote** (latest cloud snapshot):
 
 | Base | Local | Remote | Result |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | X | = X | = X | nothing |
 | X | changed | = X | push |
 | X | = X | changed | pull |

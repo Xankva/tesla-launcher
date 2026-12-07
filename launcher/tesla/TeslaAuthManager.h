@@ -39,11 +39,14 @@
 
 #include <atomic>
 
+#include <QJsonObject>
+#include <QMap>
 #include <QObject>
+#include <QTimer>
 #include <QString>
 #include <QUrl>
-#include <memory>
 #include <functional>
+#include <memory>
 
 class TeslaAccount;
 class QNetworkAccessManager;

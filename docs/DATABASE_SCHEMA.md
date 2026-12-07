@@ -7,10 +7,11 @@ PostgreSQL database schema for TeslaLauncher cloud synchronization backend.
 ## Tables
 
 ### accounts
+
 User accounts for TeslaLauncher cloud synchronization.
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | id | INTEGER | PRIMARY KEY, AUTOINCREMENT | Internal account ID |
 | uuid | VARCHAR(36) | UNIQUE, NOT NULL | Public account UUID |
 | email | VARCHAR(255) | UNIQUE, NOT NULL | User email address |
@@ -25,14 +26,16 @@ User accounts for TeslaLauncher cloud synchronization.
 | last_login | TIMESTAMP | NULLABLE | Last login time |
 
 **Indexes:**
+
 - `ix_accounts_email` ON email
 - `ix_accounts_uuid` ON uuid
 
 ### devices
+
 Registered devices for each account.
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | id | INTEGER | PRIMARY KEY, AUTOINCREMENT | Internal device ID |
 | uuid | VARCHAR(36) | UNIQUE, NOT NULL | Public device UUID |
 | account_id | INTEGER | FK → accounts.id, NOT NULL | Owning account |
@@ -46,21 +49,24 @@ Registered devices for each account.
 | created_at | TIMESTAMP | DEFAULT NOW() | Registration time |
 | updated_at | TIMESTAMP | DEFAULT NOW() | Last update |
 
-**Enum: device_status**
+Enum: device_status
+
 - `online` - Device is active
 - `offline` - Device is inactive
 - `revoked` - Device access revoked
 
 **Indexes:**
+
 - `ix_devices_account_id` ON account_id
 - `ix_devices_uuid` ON uuid
 - `ix_devices_status` ON status
 
 ### instances
+
 Cloud-synchronized Minecraft instances.
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | id | INTEGER | PRIMARY KEY, AUTOINCREMENT | Internal instance ID |
 | uuid | VARCHAR(36) | UNIQUE, NOT NULL | Public instance UUID |
 | tesla_instance_id | VARCHAR(64) | UNIQUE, NOT NULL | Stable Tesla Instance ID (tsl_<uuid>) |
@@ -74,15 +80,17 @@ Cloud-synchronized Minecraft instances.
 | deleted_at | TIMESTAMP | NULLABLE | Soft delete timestamp |
 
 **Indexes:**
+
 - `ix_instances_account_id` ON account_id
 - `ix_instances_tesla_instance_id` ON tesla_instance_id
 - `ix_instances_uuid` ON uuid
 
 ### instance_revisions
+
 Immutable snapshots of instance state.
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | id | INTEGER | PRIMARY KEY, AUTOINCREMENT | Internal revision ID |
 | instance_id | INTEGER | FK → instances.id, NOT NULL | Parent instance |
 | revision | INTEGER | NOT NULL | Revision number |
@@ -94,17 +102,20 @@ Immutable snapshots of instance state.
 | description | TEXT | NULLABLE | Optional description |
 
 **Constraints:**
+
 - UNIQUE(instance_id, revision)
 
 **Indexes:**
+
 - `ix_instance_revisions_instance_id` ON instance_id
 - `ix_instance_revisions_revision` ON revision
 
 ### blobs
+
 Content-addressed file storage (deduplicated).
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | hash | VARCHAR(64) | PRIMARY KEY | SHA-256 hash (hex) |
 | size | BIGINT | NOT NULL | File size in bytes |
 | ref_count | INTEGER | DEFAULT 1 | Reference count |
@@ -113,14 +124,16 @@ Content-addressed file storage (deduplicated).
 | last_accessed | TIMESTAMP | DEFAULT NOW() | Last access time |
 
 **Indexes:**
+
 - `ix_blobs_hash` ON hash
 - `ix_blobs_ref_count` ON ref_count
 
 ### sync_sessions
+
 Synchronization session tracking.
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | id | INTEGER | PRIMARY KEY, AUTOINCREMENT | Internal session ID |
 | uuid | VARCHAR(36) | UNIQUE, NOT NULL | Public session UUID |
 | instance_id | INTEGER | FK → instances.id, NOT NULL | Instance being synced |
@@ -138,7 +151,8 @@ Synchronization session tracking.
 | completed_at | TIMESTAMP | NULLABLE | Completion time |
 | created_at | TIMESTAMP | DEFAULT NOW() | Record creation |
 
-**Enum: sync_status**
+Enum: sync_status
+
 - `pending` - Waiting to start
 - `running` - In progress
 - `paused` - Paused by user
@@ -147,16 +161,18 @@ Synchronization session tracking.
 - `cancelled` - Cancelled by user
 
 **Indexes:**
+
 - `ix_sync_sessions_instance_id` ON instance_id
 - `ix_sync_sessions_device_id` ON device_id
 - `ix_sync_sessions_status` ON status
 - `ix_sync_sessions_uuid` ON uuid
 
 ### playtime_sessions
+
 Cross-device playtime tracking.
 
 | Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
+| -------- | ------ | ------------- | ------------- |
 | id | INTEGER | PRIMARY KEY, AUTOINCREMENT | Internal session ID |
 | uuid | VARCHAR(36) | UNIQUE, NOT NULL | Public session UUID |
 | instance_id | INTEGER | FK → instances.id, NOT NULL | Minecraft instance |
@@ -168,6 +184,7 @@ Cross-device playtime tracking.
 | is_active | BOOLEAN | DEFAULT TRUE | For crash recovery |
 
 **Indexes:**
+
 - `ix_playtime_sessions_instance_id` ON instance_id
 - `ix_playtime_sessions_device_id` ON device_id
 - `ix_playtime_sessions_start_time` ON start_time
@@ -176,13 +193,14 @@ Cross-device playtime tracking.
 ## Migrations
 
 ### 001_initial_schema
+
 Creates all tables, indexes, and enums.
 
 Run with: `alembic upgrade head`
 
 ## Relationships
 
-```
+```text
 accounts (1) ──< (N) devices
 accounts (1) ──< (N) instances
 accounts (1) ──< (N) playtime_sessions (via instances)
@@ -201,22 +219,26 @@ blobs (N) ──< (N) instance_revisions (via manifest)
 ## Retention Policies
 
 ### Snapshots (instance_revisions)
+
 - Keep first snapshot forever
 - Keep last 50 snapshots
 - Keep snapshots from last 90 days
 - Max total size: 10GB per instance
 
 ### Sync Sessions
+
 - Keep completed sessions for 30 days
 - Keep failed sessions for 90 days
 - Keep cancelled sessions for 7 days
 
 ### Playtime Sessions
+
 - Keep local sessions for 365 days
 - Keep cloud sessions for 730 days
 - Deduplicate by (instance_id, device_id, start_time)
 
 ### Blobs
+
 - Reference counted
 - Deleted when ref_count = 0
 - Background garbage collection daily
@@ -224,11 +246,13 @@ blobs (N) ──< (N) instance_revisions (via manifest)
 ## Backup Strategy
 
 ### Continuous
+
 - Point-in-time recovery (PITR) enabled
 - WAL archiving to S3/MinIO
 - Base backup daily
 
 ### Logical
+
 - Daily pg_dump of accounts, instances metadata
 - Stored in separate MinIO bucket
 - Retained for 90 days
@@ -236,11 +260,13 @@ blobs (N) ──< (N) instance_revisions (via manifest)
 ## Performance Considerations
 
 ### Partitioning (Future)
+
 - `sync_sessions` partitioned by month
 - `playtime_sessions` partitioned by month
 - `instance_revisions` partitioned by instance_id
 
 ### Materialized Views
+
 - `instance_storage_summary` - aggregated storage per instance
 - `account_playtime_summary` - aggregated playtime per account
 - Refreshed hourly

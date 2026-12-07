@@ -1,11 +1,13 @@
 # TeslaLauncher Implementation Summary
 
 ## Overview
+
 This document summarizes the implementation progress of TeslaLauncher, a next-generation Minecraft launcher based on PrismLauncher 12.0.0 with full-instance cloud synchronization capabilities.
 
 ## Completed Phases
 
 ### Phase 1: Repository Analysis & Baseline Build ✅
+
 - Cloned PrismLauncher 12.0.0 (release-12.x branch)
 - Analyzed project structure and architecture
 - Documented existing instance management and playtime systems
@@ -14,7 +16,9 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Initialized git submodules (libnbtplusplus, vcpkg)
 
 ### Phase 2: Rebranding (TeslaLauncher Identity) ✅
+
 **CMake Configuration Updates:**
+
 - `LAUNCHER_NAME`: "TeslaLauncher"
 - `LAUNCHER_DISPLAYNAME`: "TeslaLauncher"
 - `LAUNCHER_APPID`: "com.teslalauncher.TeslaLauncher"
@@ -24,18 +28,20 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - `LAUNCHER_APP_BINARY_NAME`: "teslalauncher"
 
 **URL and API Key Updates:**
-- News RSS URL: https://teslalauncher.com/feed/feed.xml
-- Wiki URL: https://teslalauncher.com/wiki/
-- Bug tracker: https://github.com/TeslaLauncher/TeslaLauncher/issues
-- Discord: https://teslalauncher.com/discord
-- Matrix: https://teslalauncher.com/matrix
-- Subreddit: https://teslalauncher.com/reddit
-- Metadata URL: https://meta.teslalauncher.com/v1/
-- GitHub repo: https://github.com/TeslaLauncher/TeslaLauncher
+
+- News RSS URL: <https://teslalauncher.com/feed/feed.xml>
+- Wiki URL: <https://teslalauncher.com/wiki/>
+- Bug tracker: <https://github.com/TeslaLauncher/TeslaLauncher/issues>
+- Discord: <https://teslalauncher.com/discord>
+- Matrix: <https://teslalauncher.com/matrix>
+- Subreddit: <https://teslalauncher.com/reddit>
+- Metadata URL: <https://meta.teslalauncher.com/v1/>
+- GitHub repo: <https://github.com/TeslaLauncher/TeslaLauncher>
 - MSA Client ID: Empty (to be replaced)
 - CurseForge API Key: Empty (to be replaced)
 
 **Resource Files:**
+
 - Renamed desktop file: `com.teslalauncher.TeslaLauncher.desktop.in`
 - Renamed metainfo: `com.teslalauncher.TeslaLauncher.metainfo.xml.in`
 - Renamed icon files: `teslalauncher.icns`, `teslalauncher.ico`, `teslalauncher.svg`
@@ -46,12 +52,14 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Renamed man page: `teslalauncher.6.scd.in`
 
 **Documentation:**
+
 - Updated README.md with TeslaLauncher branding
 - Updated CONTRIBUTING.md
-- Updated CODE_OF_CONDUCT.md (email changed to coc@teslalauncher.com)
+- Updated CODE_OF_CONDUCT.md (email changed to <coc@teslalauncher.com>)
 - Added upstream attribution section
 
 **Copyright Headers:**
+
 - Updated main.cpp
 - Updated Application.cpp
 - Updated BuildConfig.cpp.in
@@ -60,6 +68,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 ### Phase 3: Tesla Account System ✅ (Backend + Core Client)
 
 **Backend (FastAPI + PostgreSQL):**
+
 - Account registration API (`POST /api/v1/auth/register`)
 - Login API with JWT tokens (`POST /api/v1/auth/login`)
 - Token refresh API (`POST /api/v1/auth/refresh`)
@@ -73,6 +82,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Device renaming API (`PATCH /api/v1/devices/{id}`)
 
 **Database Models (SQLAlchemy + Alembic):**
+
 - Accounts table with Argon2id password hashing
 - Devices table with status tracking (online/offline/revoked)
 - Instances table with Tesla Instance ID (tsl_<uuid>)
@@ -82,6 +92,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Playtime sessions table
 
 **Client (C++/Qt):**
+
 - `TeslaAccount` class - account data model with devices
 - `TeslaDevice` class - device data model with status enum
 - `TeslaAuthManager` class - authentication state management
@@ -94,12 +105,14 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 ### Phase 4: Cloud Backend Infrastructure ✅ (Core APIs)
 
 **Docker Compose Development Environment:**
+
 - PostgreSQL 16 with health checks
 - MinIO S3-compatible storage with console
 - FastAPI backend with hot reload
 - Nginx reverse proxy with TLS termination and rate limiting
 
 **API Endpoints Implemented:**
+
 - Authentication: register, login, refresh, verify-email, password-reset
 - Devices: register, list, get, update, revoke, heartbeat
 - Instances: create, list, get, update, delete, revisions
@@ -108,6 +121,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Playtime: create session, update session, summary, instance details
 
 **Database Migrations:**
+
 - Alembic configuration with async support
 - Initial migration (001) creating all tables with indexes and constraints
 - PostgreSQL enums for device status and sync status
@@ -115,6 +129,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 ### Phase 5: Full-Instance Synchronization Engine 🟡 (Core Implemented)
 
 **File Manifest System:**
+
 - `TeslaSyncEngine::generateManifest()` - recursive directory scanner
 - Manifest data model: `TeslaSync::Manifest`, `TeslaSync::FileEntry`
 - SHA-256 hashing with 1MB streaming buffer
@@ -124,12 +139,14 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Cross-platform path normalization (forward slashes)
 
 **Incremental Synchronization:**
+
 - `TeslaSyncEngine::createSyncPlan()` - three-way comparison
 - Change detection: new, modified, deleted
 - Sync plan generation with byte counts
 - Baseline revision tracking
 
 **Sync Engine Core:**
+
 - `TeslaSyncEngine` - main coordinator class
 - `TeslaSync::SyncProgress` - real-time progress tracking
 - Async operations with Qt signals/slots
@@ -137,6 +154,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Progress signals: syncStarted, syncProgress, syncCompleted, syncPaused, syncResumed, syncCancelled
 
 **Data Structures:**
+
 - `FileEntry`: path, type, size, modifiedAt, checksum, permissions, isHidden
 - `Manifest`: instanceId, revision, baselineRevision, files[]
 - `SyncPlan`: toUpload, toDownload, toDeleteLocal, toDeleteRemote, conflicts
@@ -147,6 +165,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 ## In Progress / Next Steps
 
 ### Phase 6: Validation and Conflict Management ⬜
+
 - Three-way merge algorithm
 - Conflict detection and classification
 - Conflict resolution UI
@@ -156,6 +175,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Deletion handling with soft delete
 
 ### Phase 7: UI Integration ⬜
+
 - Tesla Cloud main dashboard page
 - Instance synchronization status indicators
 - Sync progress dialog with real-time updates
@@ -167,6 +187,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Settings: Sync preferences, bandwidth limits, storage quota
 
 ### Phase 8: Playtime Synchronization ⬜
+
 - Session event model
 - Local playtime tracking integration
 - Cloud playtime event submission
@@ -176,6 +197,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Per-device playtime breakdown
 
 ### Phase 9: Cross-Platform Support ⬜
+
 - Linux: Native builds, AppImage, Flatpak
 - Windows: MSVC/MinGW builds, installer, portable
 - macOS: Universal binary, notarization, Sparkle updates
@@ -183,6 +205,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Case-sensitivity collision detection
 
 ### Phase 10: Testing & Quality Assurance ⬜
+
 - Unit tests for sync engine components
 - Integration tests with test backend
 - Test scenarios (A-J from specification)
@@ -190,6 +213,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Security audit
 
 ### Phase 11: Documentation & Release ⬜
+
 - User documentation
 - Developer documentation
 - Backend deployment guide
@@ -199,6 +223,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 ## Architecture Highlights
 
 ### Security
+
 - Argon2id password hashing
 - Short-lived JWT access tokens (30 min) + rotating refresh tokens (30 days)
 - TLS 1.3 for all API communication
@@ -208,6 +233,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Input validation with Pydantic
 
 ### Data Safety
+
 - Content-addressed storage (SHA-256)
 - Three-way merge with baseline for conflict detection
 - Immutable snapshot revisions
@@ -216,6 +242,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Resumable uploads/downloads with range requests
 
 ### Cross-Platform
+
 - Path normalization to forward slashes in manifests
 - Case-sensitivity collision detection
 - Symlink safety checks
@@ -223,6 +250,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 - Windows long path handling
 
 ### Performance
+
 - Streaming hash calculation (1MB chunks)
 - Async Qt operations with progress signals
 - MinIO presigned URLs for direct blob transfer
@@ -231,7 +259,7 @@ This document summarizes the implementation progress of TeslaLauncher, a next-ge
 
 ## File Structure
 
-```
+```text
 Tesla_Launcher/
 ├── backend/                    # FastAPI backend
 │   ├── api/                   # API endpoints
