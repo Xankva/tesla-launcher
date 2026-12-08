@@ -2798,7 +2798,13 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
     }
     TeslaSync::Manifest local = generateManifestFromRoot(instanceRoot, cloudId, &scanCache);
     if (local.files.isEmpty()) {
-        return false;  // scan failed or instance vanished; never mass-delete
+        if (!QDir(instanceRoot).exists()) {
+            qInfo() << "TeslaSyncEngine: instance root vanished, skipping sync for" << localId;
+            return true;  // instance was deleted locally; nothing to sync
+        }
+        // A real but empty/only-unreadable tree: do not mass-delete remote.
+        qWarning() << "TeslaSyncEngine: local scan produced no files for" << localId << "- skipping destructive sync";
+        return false;
     }
 
     // 4. Plan the three-way merge. Baseline participates via the manifest
