@@ -22,6 +22,9 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <limits>
 #include "../launcher/minecraft/MinecraftInstance.h"
 #include "../launcher/tesla/TeslaConflictResolver.h"
 #include "../launcher/tesla/TeslaSyncEngine.h"
@@ -44,6 +47,7 @@ class TeslaSyncIntegrationTest : public QObject {
     void testSymlinkHandling();
     void testEmptyDirectoryPreservation();
     void testUnicodeFilenames();
+    void testManifestSizeParsedAs64Bit();
 
    private:
     QTemporaryDir* m_tempDir = nullptr;
@@ -634,6 +638,32 @@ void TeslaSyncIntegrationTest::testUnicodeFilenames()
 
     QVERIFY(entry.path.contains("测试"));
     QVERIFY(entry.path.contains("файл"));
+}
+
+void TeslaSyncIntegrationTest::testManifestSizeParsedAs64Bit()
+{
+    // Simulate a manifest JSON containing a file >= 2 GiB (overflows 32-bit signed int).
+    const qint64 bigSize = static_cast<qint64>(std::numeric_limits<int>::max()) + 1024LL;
+    QJsonObject fileObj;
+    fileObj["path"] = "mods/big.jar";
+    fileObj["type"] = "file";
+    fileObj["size"] = static_cast<double>(bigSize); // JSON number as backend sends it
+    fileObj["checksum"] = QString(64, QLatin1Char('a'));
+    fileObj["permissions"] = "rw-r--r--";
+    fileObj["is_hidden"] = false;
+    fileObj["modified_at"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+
+    QJsonObject manifestObj;
+    manifestObj["instance_id"] = "test";
+    manifestObj["revision"] = 1;
+    manifestObj["baseline_revision"] = 0;
+    manifestObj["created_at"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    manifestObj["files"] = QJsonArray{fileObj};
+
+    const TeslaSync::Manifest manifest = TeslaSyncEngine::parseManifestObject(manifestObj);
+    QCOMPARE(manifest.files.size(), 1);
+    QCOMPARE(manifest.files[0].size, bigSize);
+    QVERIFY(manifest.files[0].size > 0);
 }
 
 QTEST_MAIN(TeslaSyncIntegrationTest)

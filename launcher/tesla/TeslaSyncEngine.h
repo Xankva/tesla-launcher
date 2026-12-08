@@ -183,6 +183,9 @@ class TeslaSyncEngine : public QObject {
     //! network manager.
     bool syncInstanceIncrementalBlocking(MinecraftInstance* instance, const QString& reason = QString());
 
+    // Parse a manifest JSON object (used by download and tests).
+    static TeslaSync::Manifest parseManifestObject(const QJsonObject& obj);
+
     // Generate manifest for a local instance
     TeslaSync::Manifest generateManifest(MinecraftInstance* instance);
 

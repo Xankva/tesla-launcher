@@ -1235,6 +1235,39 @@ TeslaSync::Manifest TeslaSyncEngine::downloadManifest(const QString& teslaInstan
     return downloadManifestWith(ctx, teslaInstanceId, instance ? instance->instanceRoot() : QString());
 }
 
+TeslaSync::Manifest TeslaSyncEngine::parseManifestObject(const QJsonObject& obj)
+{
+    TeslaSync::Manifest manifest;
+    manifest.instanceId = obj["instance_id"].toString();
+    manifest.revision = obj["revision"].toInt(0);
+    manifest.baselineRevision = obj["baseline_revision"].toInt(0);
+    manifest.createdAt = QDateTime::fromString(obj["created_at"].toString(), Qt::ISODate);
+
+    const QJsonArray filesArray = obj["files"].toArray();
+    for (const auto& fileVal : filesArray) {
+        const QJsonObject fileObj = fileVal.toObject();
+        TeslaSync::FileEntry entry;
+        entry.path = fileObj["path"].toString();
+        const QString typeStr = fileObj["type"].toString();
+        if (typeStr == "file") {
+            entry.type = TeslaSync::FileType::File;
+        } else if (typeStr == "directory") {
+            entry.type = TeslaSync::FileType::Directory;
+        } else {
+            entry.type = TeslaSync::FileType::Symlink;
+        }
+        // JSON numbers are doubles; toInt() overflows for files >= 2 GiB and
+        // returns 0, which would truncate them on restore. Parse as 64-bit.
+        entry.size = fileObj["size"].toVariant().toLongLong();
+        entry.checksum = fileObj["checksum"].toString();
+        entry.permissions = fileObj["permissions"].toString();
+        entry.isHidden = fileObj["is_hidden"].toBool(false);
+        entry.modifiedAt = QDateTime::fromString(fileObj["modified_at"].toString(), Qt::ISODate);
+        manifest.files.append(entry);
+    }
+    return manifest;
+}
+
 TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::RequestContext& ctx,
                                                           const QString& teslaInstanceId,
                                                           const QString& instanceRoot,
@@ -1278,32 +1311,7 @@ TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::Reque
 
     QJsonDocument doc = QJsonDocument::fromJson(data);
     QJsonObject obj = doc.object();
-
-    manifest.instanceId = obj["instance_id"].toString();
-    manifest.revision = obj["revision"].toInt(0);
-    manifest.baselineRevision = obj["baseline_revision"].toInt(0);
-    manifest.createdAt = QDateTime::fromString(obj["created_at"].toString(), Qt::ISODate);
-
-    QJsonArray filesArray = obj["files"].toArray();
-    for (const auto& fileVal : filesArray) {
-        QJsonObject fileObj = fileVal.toObject();
-        TeslaSync::FileEntry entry;
-        entry.path = fileObj["path"].toString();
-        QString typeStr = fileObj["type"].toString();
-        if (typeStr == "file") {
-            entry.type = TeslaSync::FileType::File;
-        } else if (typeStr == "directory") {
-            entry.type = TeslaSync::FileType::Directory;
-        } else {
-            entry.type = TeslaSync::FileType::Symlink;
-        }
-        entry.size = fileObj["size"].toInt();
-        entry.checksum = fileObj["checksum"].toString();
-        entry.permissions = fileObj["permissions"].toString();
-        entry.isHidden = fileObj["is_hidden"].toBool(false);
-        entry.modifiedAt = QDateTime::fromString(fileObj["modified_at"].toString(), Qt::ISODate);
-        manifest.files.append(entry);
-    }
+    manifest = parseManifestObject(obj);
 
     // Also fetch baseline manifest if needed (not for historical revisions:
     // the caller asked for that exact snapshot).
@@ -1326,32 +1334,7 @@ TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::Reque
             QJsonDocument baselineDoc = QJsonDocument::fromJson(baselineData);
             QJsonObject baselineObj = baselineDoc.object();
             // Store baseline in manifestCache for conflict detection
-            TeslaSync::Manifest baselineManifest;
-            baselineManifest.instanceId = baselineObj["instance_id"].toString();
-            baselineManifest.revision = baselineObj["revision"].toInt(0);
-            baselineManifest.baselineRevision = baselineObj["baseline_revision"].toInt(0);
-            baselineManifest.createdAt = QDateTime::fromString(baselineObj["created_at"].toString(), Qt::ISODate);
-
-            QJsonArray baselineFilesArray = baselineObj["files"].toArray();
-            for (const auto& fileVal : baselineFilesArray) {
-                QJsonObject fileObj = fileVal.toObject();
-                TeslaSync::FileEntry entry;
-                entry.path = fileObj["path"].toString();
-                QString typeStr = fileObj["type"].toString();
-                if (typeStr == "file") {
-                    entry.type = TeslaSync::FileType::File;
-                } else if (typeStr == "directory") {
-                    entry.type = TeslaSync::FileType::Directory;
-                } else {
-                    entry.type = TeslaSync::FileType::Symlink;
-                }
-                entry.size = fileObj["size"].toInt();
-                entry.checksum = fileObj["checksum"].toString();
-                entry.permissions = fileObj["permissions"].toString();
-                entry.isHidden = fileObj["is_hidden"].toBool(false);
-                entry.modifiedAt = QDateTime::fromString(fileObj["modified_at"].toString(), Qt::ISODate);
-                baselineManifest.files.append(entry);
-            }
+            TeslaSync::Manifest baselineManifest = parseManifestObject(baselineObj);
             {
                 QMutexLocker lock(&d->stateMutex);
                 d->manifestCache[teslaInstanceId + "_baseline_" + QString::number(manifest.baselineRevision)] = baselineManifest;
