@@ -1713,6 +1713,75 @@ void Application::performMainStartupAction()
         m_backgroundSync->start();
         QTimer::singleShot(1500, this, &Application::performStartupSync);
 
+        // Remote deletion (another device deleted the cloud copy): remove the
+        // local instance, but never silently discard its files. Move the folder
+        // to a timestamped backup inside the instances directory.
+        connect(m_syncEngine.get(), &TeslaSyncEngine::cloudInstanceDeletedRemotely, this, [this, cloudIdFor](const QString& cloudId) {
+            if (!m_instances || cloudId.isEmpty()) {
+                return;
+            }
+            for (int i = 0; i < m_instances->rowCount(); ++i) {
+                const QString id = m_instances->index(i).data(InstanceList::InstanceIDRole).toString();
+                auto* inst = m_instances->getInstanceById(id);
+                auto* mc = qobject_cast<MinecraftInstance*>(inst);
+                if (!mc || cloudIdFor(mc) != cloudId) {
+                    continue;
+                }
+                const QString instRoot = mc->instanceRoot();
+
+                // Confirm this instance was actually cloud-linked before.
+                // Evidence: a base snapshot, a persisted cloud mapping, or an
+                // explicit teslaInstanceId written into instance.cfg. Without
+                // any of these, this is a purely-local instance that happens to
+                // share a name with a deleted cloud id - do not touch it.
+                bool wasCloudLinked = false;
+                {
+                    const QString dbPath = QDir(m_dataPath).filePath("tesla/sync_state.db");
+                    TeslaSync::LocalSyncDatabase probe;
+                    if (probe.open(dbPath)) {
+                        wasCloudLinked = probe.baseSnapshot(id).has_value() || probe.cloudInstanceIdFor(id).has_value();
+                    }
+                    probe.close();
+                }
+                if (!wasCloudLinked) {
+                    QSettings ini(QDir(instRoot).absoluteFilePath("instance.cfg"), QSettings::IniFormat);
+                    const QString explicitId = ini.value("teslaInstanceId").toString().trimmed();
+                    wasCloudLinked = !explicitId.isEmpty();
+                }
+                // Also treat it as linked if the cloud engine previously knew
+                // this id (it was in oldStates when the signal was emitted).
+                if (!wasCloudLinked) {
+                    wasCloudLinked = m_cloudIdByLocalId.value(id) == cloudId;
+                }
+                if (!wasCloudLinked) {
+                    qInfo() << "Remote-deleted cloud id has no local cloud link; keeping local instance" << id;
+                    continue;
+                }
+
+                qInfo() << "Applying remote deletion locally for instance" << id << "cloud" << cloudId;
+                if (m_backgroundSync) {
+                    m_backgroundSync->unwatchInstance(id);
+                }
+                m_cloudIdByLocalId.remove(id);
+
+                // Move to backup instead of permanent delete.
+                const QString backupRoot = QDir(m_instances->primaryDir()).filePath(".deleted-by-cloud");
+                QDir().mkpath(backupRoot);
+                const QString stamp = QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss");
+                QString backupPath = QDir(backupRoot).filePath(id + "-" + stamp);
+                for (int n = 1; QFileInfo::exists(backupPath); ++n) {
+                    backupPath = QDir(backupRoot).filePath(id + "-" + stamp + "-" + QString::number(n));
+                }
+                const bool moved = QDir().rename(instRoot, backupPath);
+                if (!moved) {
+                    qWarning() << "Could not move remotely-deleted instance to backup; leaving local copy in place:" << instRoot;
+                    continue;
+                }
+                m_instances->deleteInstance(id);
+                break;
+            }
+        });
+
         // Keep background sync in step with the instance list: a newly added
         // instance is watched and synchronized immediately; a removed one is
         // unwatched and its cloud copy soft-deleted (recoverable), otherwise
@@ -1731,9 +1800,10 @@ void Application::performMainStartupAction()
                 const QString cloudId = it.value();
                 it = m_cloudIdByLocalId.erase(it);
                 m_backgroundSync->unwatchInstance(localId);
-                // Delay the cloud deletion: a directory can vanish briefly
-                // during installs/moves, and we only delete when it is really gone.
-                QTimer::singleShot(30000, this, [this, localId, cloudId] {
+                // Delay the cloud deletion slightly: a directory can vanish
+                // briefly during installs/moves, but don't wait so long that a
+                // normal app close loses the deletion.
+                QTimer::singleShot(3000, this, [this, localId, cloudId] {
                     if (m_instances->getInstanceById(localId)) {
                         return;
                     }

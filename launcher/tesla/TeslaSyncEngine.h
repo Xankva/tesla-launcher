@@ -300,6 +300,10 @@ class TeslaSyncEngine : public QObject {
     void repairCompleted(const QString& instanceId, bool success);
     void instanceSyncStateChanged(const QString& instanceId, bool synced, const QDateTime& lastSyncedAt);
     void instanceSyncStatesRefreshed();
+    //! Emitted when a cloud instance this client knew about is no longer
+    //! present in the server's instance list (remote deletion). The receiver
+    //! should remove the local copy only after moving it to a backup.
+    void cloudInstanceDeletedRemotely(const QString& cloudInstanceId);
 
    private:
     void executeSync(const QString& syncId, const QString& teslaInstanceId, const TeslaSync::SyncPlan& plan, MinecraftInstance* instance);

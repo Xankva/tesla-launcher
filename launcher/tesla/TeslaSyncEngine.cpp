@@ -436,84 +436,126 @@ void TeslaSyncEngine::refreshInstanceSyncStates()
         return;
     }
 
-    auto makeRequest = [this, nam](const QString& accessToken) -> std::pair<int, QByteArray> {
-        QUrl url(m_authManager->apiBaseUrl().toString() + "/api/v1/instances/");
-        QNetworkRequest request(url);
-        request.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+    QMap<QString, Private::InstanceSyncState> states;
+    QSet<QString> seenIds;
+    int page = 1;
+    const int pageSize = 200;
+    int total = -1;
+    bool authRetried = false;
+    while (true) {
+        QUrl pageUrl(m_authManager->apiBaseUrl().toString() + "/api/v1/instances/");
+        QUrlQuery q;
+        q.addQueryItem("page", QString::number(page));
+        q.addQueryItem("page_size", QString::number(pageSize));
+        pageUrl.setQuery(q);
 
+        const QString token = m_authManager->accessToken();
+        QNetworkRequest request(pageUrl);
+        request.setRawHeader("Authorization", ("Bearer " + token).toUtf8());
         QNetworkReply* reply = nam->get(request);
         QEventLoop loop;
         connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
         loop.exec(QEventLoop::ExcludeUserInputEvents);
-
-        QByteArray data = reply->readAll();
-        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const int pageStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray pageData = reply->readAll();
         reply->deleteLater();
-        return { status, data };
-    };
 
-    // Try with current token
-    QString accessToken = m_authManager->accessToken();
-    auto [status, data] = makeRequest(accessToken);
-
-    // If 401, try to refresh token and retry once
-    if (status == 401) {
-        m_authManager->markSessionRejected();
-    }
-    if (status == 401 && m_authManager->ensureValidToken()) {
-        // Wait a bit for async refresh to complete
-        QEventLoop loop;
-        QTimer::singleShot(500, &loop, &QEventLoop::quit);
-        loop.exec();
-
-        // Retry with new token
-        accessToken = m_authManager->accessToken();
-        if (!accessToken.isEmpty()) {
-            auto [newStatus, newData] = makeRequest(accessToken);
-            status = newStatus;
-            data = newData;
-        }
-    }
-
-    if (status < 200 || status >= 300) {
-        qWarning() << "Failed to refresh cloud instance states:" << status << data;
-        // The backend could not confirm any state: drop the stale "synced"
-        // flags instead of claiming instances are in sync while offline.
-        {
-            QMutexLocker lock(&d->stateMutex);
-            for (auto& state : d->instanceSyncStates) {
-                state.synced = false;
+        if (pageStatus == 401 && !authRetried) {
+            authRetried = true;
+            m_authManager->markSessionRejected();
+            if (m_authManager->ensureValidToken()) {
+                QEventLoop wait;
+                QTimer::singleShot(800, &wait, &QEventLoop::quit);
+                wait.exec();
             }
-        }
-        emit instanceSyncStatesRefreshed();
-        return;
-    }
-
-    const QJsonArray instances = QJsonDocument::fromJson(data).object()["instances"].toArray();
-    QMap<QString, Private::InstanceSyncState> states;
-    for (const auto& value : instances) {
-        const QJsonObject object = value.toObject();
-        const QString instanceId = object["tesla_instance_id"].toString();
-        if (instanceId.isEmpty()) {
+            // retry same page
             continue;
         }
 
-        Private::InstanceSyncState state;
-        state.revision = object["latest_revision"].toInt(0);
-        state.synced = object["synced"].toBool(state.revision > 0);
-        state.lastSyncedAt = QDateTime::fromString(object["last_synced_at"].toString(), Qt::ISODate);
-        state.storageBytes = static_cast<qint64>(object["storage_bytes"].toDouble(0));
-        state.name = object["name"].toString();
-        states[instanceId] = state;
+        if (pageStatus < 200 || pageStatus >= 300) {
+            qWarning() << "Failed to refresh cloud instance states (page):" << pageStatus << pageData;
+            {
+                QMutexLocker lock(&d->stateMutex);
+                for (auto& state : d->instanceSyncStates) {
+                    state.synced = false;
+                }
+            }
+            emit instanceSyncStatesRefreshed();
+            return;
+        }
+
+        const QJsonObject root = QJsonDocument::fromJson(pageData).object();
+        const QJsonArray instances = root["instances"].toArray();
+        total = root["total"].toInt(total);
+        for (const auto& value : instances) {
+            const QJsonObject object = value.toObject();
+            const QString instanceId = object["tesla_instance_id"].toString();
+            if (instanceId.isEmpty() || seenIds.contains(instanceId)) {
+                continue;
+            }
+            seenIds.insert(instanceId);
+
+            Private::InstanceSyncState state;
+            state.revision = object["latest_revision"].toInt(0);
+            state.synced = object["synced"].toBool(state.revision > 0);
+            state.lastSyncedAt = QDateTime::fromString(object["last_synced_at"].toString(), Qt::ISODate);
+            state.storageBytes = static_cast<qint64>(object["storage_bytes"].toDouble(0));
+            state.name = object["name"].toString();
+            states[instanceId] = state;
+        }
+
+        const int fetched = page * pageSize;
+        if (instances.isEmpty() || (total >= 0 && fetched >= total) || instances.size() < pageSize) {
+            break;
+        }
+        page++;
+        if (page > 100) {  // safety cap
+            break;
+        }
     }
 
+    QMap<QString, Private::InstanceSyncState> oldStates;
     {
         QMutexLocker lock(&d->stateMutex);
+        oldStates = d->instanceSyncStates;
         d->instanceSyncStates = states;
     }
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
         emit instanceSyncStateChanged(it.key(), it.value().synced, it.value().lastSyncedAt);
     }
+
+    // Detect remote deletions: a cloud instance that this client knew about
+    // (or has a local base snapshot for) is no longer present in the server's
+    // complete list. Emit a signal so the app can remove the local copy
+    // safely (moved to a backup, never silently discarded).
+    for (auto it = oldStates.constBegin(); it != oldStates.constEnd(); ++it) {
+        const QString cloudId = it.key();
+        if (states.contains(cloudId)) {
+            continue;
+        }
+        bool wasKnown = it.value().revision > 0 || it.value().synced || it.value().lastSyncedAt.isValid();
+        bool hasLocalBase = false;
+        if (m_localDb) {
+            // Any local instance mapped to this cloud id counts as "known".
+            const auto localId = m_localDb->localInstanceIdFor(cloudId);
+            if (localId.has_value() && !localId->isEmpty()) {
+                wasKnown = true;
+                hasLocalBase = m_localDb->baseSnapshot(*localId).has_value();
+            }
+        }
+        // Do NOT treat "server once listed it" as proof this client synced it:
+        // another device may have created it. Only act when this client has
+        // local sync state (a base snapshot or an explicit mapping).
+        if (!hasLocalBase) {
+            continue;
+        }
+        if (isInstanceSyncInFlight(cloudId)) {
+            continue;
+        }
+        qInfo() << "Cloud instance missing from server list; treating as remotely deleted:" << cloudId;
+        emit cloudInstanceDeletedRemotely(cloudId);
+    }
+
     emit instanceSyncStatesRefreshed();
 }
 

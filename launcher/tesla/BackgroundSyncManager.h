@@ -96,6 +96,7 @@ class BackgroundSyncManager : public QObject {
     QString instanceForPath(const QString& path) const;
     void scheduleInstance(const QString& localInstanceId, const QString& reason, int delayMs = 0);
     void rewatchDirectory(const QString& path);
+    void addWatchTree(const QString& root);
 
     TeslaAuthManager* m_auth = nullptr;
     TeslaSyncEngine* m_engine = nullptr;

@@ -37,9 +37,9 @@
 namespace TeslaSync {
 
 namespace {
-constexpr int kRescanIntervalMs = 10 * 60 * 1000;  // 10 minutes safety net
-constexpr int kRetryIntervalMs = 2 * 60 * 1000;    // 2 minutes backoff retry
-constexpr int kDebounceIntervalMs = 1500;          // coalesce watcher bursts
+constexpr int kRescanIntervalMs = 60 * 1000;     // 60s: pick up remote deletions/world changes quickly
+constexpr int kRetryIntervalMs = 2 * 60 * 1000;  // 2 minutes backoff retry
+constexpr int kDebounceIntervalMs = 1500;        // coalesce watcher bursts
 constexpr int kMaxFailedOnceRetries = 3;
 }  // namespace
 
@@ -132,15 +132,9 @@ void BackgroundSyncManager::watchInstance(MinecraftInstance* instance)
     m_watches[root] = w;
     m_instanceByRoot[root] = instance->id();
 
-    // Watch the root; deep watchers of every subdirectory would be fragile
-    // (modpacks contain thousands of directories). The periodic rescan and
-    // per-launch/post-exit syncs cover deep changes; root + top-level
-    // activity is enough to trigger an incremental push quickly.
-    const QStringList toWatch = { root };
-    const QStringList missing = m_watcher->addPaths(toWatch);
-    for (const auto& m : missing) {
-        qWarning() << "BackgroundSyncManager: could not watch" << m;
-    }
+    // Watch root and all existing subdirectories so world/saves/mod changes
+    // are detected immediately (periodic rescan is only a safety net).
+    addWatchTree(root);
 }
 
 void BackgroundSyncManager::unwatchInstance(const QString& localInstanceId)
@@ -215,8 +209,10 @@ void BackgroundSyncManager::onDirectoryChanged(const QString& path)
         return;
     }
     // Re-add the path in case the directory itself was replaced by the game
-    // (some launchers/tools recreate directories wholesale).
+    // (some launchers/tools recreate directories wholesale). Also watch any
+    // newly created subdirectories (e.g. a new world folder).
     rewatchDirectory(path);
+    addWatchTree(path);
 
     // Coalesce bursts (world saves write many files in quick succession).
     if (!m_scheduled.contains(localId)) {
@@ -232,10 +228,40 @@ void BackgroundSyncManager::rewatchDirectory(const QString& path)
     }
 }
 
+void BackgroundSyncManager::addWatchTree(const QString& root)
+{
+    if (root.isEmpty() || !QDir(root).exists()) {
+        return;
+    }
+    QStringList toWatch;
+    toWatch << root;
+    QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        toWatch << it.next();
+    }
+    // addPaths is cheap for already-watched dirs; filter to reduce noise.
+    QStringList fresh;
+    const auto existing = m_watcher->directories();
+    QSet<QString> have(existing.begin(), existing.end());
+    for (const auto& p : toWatch) {
+        if (!have.contains(p)) {
+            fresh << p;
+        }
+    }
+    if (!fresh.isEmpty()) {
+        m_watcher->addPaths(fresh);
+    }
+}
+
 void BackgroundSyncManager::onRescanTimer()
 {
     if (m_draining) {
         return;
+    }
+    // Refresh cloud state so remote deletions / new instances from other
+    // devices are discovered even when no local filesystem event fires.
+    if (m_engine) {
+        m_engine->refreshInstanceSyncStates();
     }
     // Safety net: full scan triggers for every instance. The engine's
     // manifest diff makes this cheap when nothing changed (hash compare on

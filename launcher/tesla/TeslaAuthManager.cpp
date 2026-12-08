@@ -333,7 +333,15 @@ void TeslaAuthManager::verifyEmail(const QString& token)
 
 void TeslaAuthManager::fetchDevices()
 {
-    if (!m_currentAccount || !m_currentAccount->isAccessTokenValid()) {
+    if (!m_currentAccount) {
+        return;
+    }
+    if (!m_currentAccount->isAccessTokenValid()) {
+        // Token expired: try to refresh; the caller (page/UI) will refresh
+        // again on the next state change or page open.
+        if (m_currentAccount->isRefreshTokenValid()) {
+            refreshToken();
+        }
         return;
     }
 
