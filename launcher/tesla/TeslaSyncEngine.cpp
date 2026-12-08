@@ -2802,9 +2802,16 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
             qInfo() << "TeslaSyncEngine: instance root vanished, skipping sync for" << localId;
             return true;  // instance was deleted locally; nothing to sync
         }
-        // A real but empty/only-unreadable tree: do not mass-delete remote.
-        qWarning() << "TeslaSyncEngine: local scan produced no files for" << localId << "- skipping destructive sync";
-        return false;
+        // Both sides empty: nothing to sync (broken/blank instance stub).
+        if (remote.files.isEmpty()) {
+            qInfo() << "TeslaSyncEngine: local and remote manifests are empty for" << localId << "- nothing to sync";
+            return true;
+        }
+        // Local is empty but remote has files (fresh stub / wiped local tree).
+        // Proceed: the mass-deletion guard below will download remote files and
+        // skip remote deletions, so this safely restores instead of blocking.
+        qWarning() << "TeslaSyncEngine: local scan empty for" << localId << "but remote has"
+                   << remote.files.size() << "files - proceeding with safe pull";
     }
 
     // 4. Plan the three-way merge. Baseline participates via the manifest
