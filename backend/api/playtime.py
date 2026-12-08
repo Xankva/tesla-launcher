@@ -5,7 +5,7 @@ Handles cross-device playtime session aggregation.
 from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy import select, func, and_, UniqueConstraint
+from sqlalchemy import select, func, and_, or_, UniqueConstraint
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, field_validator
 
@@ -24,6 +24,21 @@ class PlaytimeSessionRequest(BaseModel):
     start_time: datetime
     end_time: Optional[datetime] = None
     duration_ms: Optional[int] = None
+
+    @field_validator("duration_ms")
+    @classmethod
+    def validate_duration(cls, v):
+        if v is not None and v < 0:
+            raise ValueError("duration_ms cannot be negative")
+        return v
+
+    @field_validator("end_time")
+    @classmethod
+    def validate_end_time(cls, v, info):
+        start = info.data.get("start_time")
+        if v is not None and start is not None and v < start:
+            raise ValueError("end_time cannot be before start_time")
+        return v
 
 
 class PlaytimeSessionResponse(BaseModel):
@@ -57,6 +72,22 @@ def _playtime_session_response(session: PlaytimeSession) -> PlaytimeSessionRespo
     )
 
 
+def _resolve_instance(db: Session, account: Account, identifier: str) -> Optional[Instance]:
+    """Resolve an instance by backend UUID or by stable Tesla instance ID.
+
+    The launcher knows instances by their Tesla ID; older clients sent the
+    backend UUID. Both are accepted, always scoped to the owning account.
+    """
+    if not identifier:
+        return None
+    return db.execute(
+        select(Instance).where(
+            Instance.account_id == account.id,
+            or_(Instance.uuid == identifier, Instance.tesla_instance_id == identifier),
+        )
+    ).scalar_one_or_none()
+
+
 class PlaytimeAggregateResponse(BaseModel):
     instance_uuid: str
     instance_name: str
@@ -77,13 +108,7 @@ def create_playtime_session(
 ):
     """Submit a playtime session event."""
     # Verify instance ownership
-    result = db.execute(
-        select(Instance).where(
-            Instance.uuid == request.instance_uuid,
-            Instance.account_id == current_account.id
-        )
-    )
-    instance = result.scalar_one_or_none()
+    instance = _resolve_instance(db, current_account, request.instance_uuid)
 
     if not instance:
         raise HTTPException(
@@ -191,7 +216,8 @@ def get_playtime_summary(
     # Base query for instances
     instance_query = select(Instance).where(Instance.account_id == current_account.id)
     if instance_uuid:
-        instance_query = instance_query.where(Instance.uuid == instance_uuid)
+        instance_query = instance_query.where(
+            or_(Instance.uuid == instance_uuid, Instance.tesla_instance_id == instance_uuid))
 
     result = db.execute(instance_query)
     instances = result.scalars().all()
@@ -257,13 +283,7 @@ def get_instance_playtime(
 ):
     """Get playtime details for a specific instance."""
     # Verify instance ownership
-    result = db.execute(
-        select(Instance).where(
-            Instance.uuid == instance_uuid,
-            Instance.account_id == current_account.id
-        )
-    )
-    instance = result.scalar_one_or_none()
+    instance = _resolve_instance(db, current_account, instance_uuid)
 
     if not instance:
         raise HTTPException(
@@ -317,13 +337,7 @@ def get_cloud_playtime_sessions(
 ):
     """Get all playtime sessions from cloud for sync (includes all devices)."""
     # Verify instance ownership
-    result = db.execute(
-        select(Instance).where(
-            Instance.uuid == instance_uuid,
-            Instance.account_id == current_account.id
-        )
-    )
-    instance = result.scalar_one_or_none()
+    instance = _resolve_instance(db, current_account, instance_uuid)
 
     if not instance:
         raise HTTPException(
@@ -358,13 +372,7 @@ def sync_playtime_sessions(
 ):
     """Sync playtime sessions from a device - handles deduplication and conflict resolution."""
     # Verify instance ownership
-    result = db.execute(
-        select(Instance).where(
-            Instance.uuid == instance_uuid,
-            Instance.account_id == current_account.id
-        )
-    )
-    instance = result.scalar_one_or_none()
+    instance = _resolve_instance(db, current_account, instance_uuid)
 
     if not instance:
         raise HTTPException(

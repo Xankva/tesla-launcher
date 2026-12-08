@@ -18,12 +18,12 @@
 
 #pragma once
 
-#include <QWidget>
 #include <QMap>
 #include <QSet>
-#include "ui/pages/BasePage.h"
+#include <QWidget>
 #include "../../../tesla/TeslaAuthManager.h"
 #include "../../../tesla/TeslaSyncEngine.h"
+#include "ui/pages/BasePage.h"
 
 class QTableWidget;
 class QProgressBar;
@@ -35,10 +35,9 @@ class QGroupBox;
 class QTabWidget;
 class MinecraftInstance;
 
-class TeslaCloudPage : public QWidget, public BasePage
-{
+class TeslaCloudPage : public QWidget, public BasePage {
     Q_OBJECT
-public:
+   public:
     explicit TeslaCloudPage(QWidget* parent = nullptr);
     virtual ~TeslaCloudPage() override;
 
@@ -52,12 +51,12 @@ public:
 
     void openedImpl() override;
 
-signals:
+   signals:
     void syncRequested(const QString& instanceId);
     void validateRequested(const QString& instanceId);
     void repairRequested(const QString& instanceId);
 
-private slots:
+   private slots:
     void onAuthStateChanged(TeslaAuthManager::AuthState state);
     void onMicrosoftLoginClicked();
     void onLoginSucceeded();
@@ -80,8 +79,10 @@ private slots:
     void cancelSync(const QString& instanceName);
     void uploadToCloud(const QString& instanceName);
     void showSyncDetails(const QString& instanceName);
+    void openSnapshots(const QString& instanceName);
+    void openConflicts(const QString& instanceName);
 
-private:
+   private:
     static QString formatBytes(qint64 bytes);
     // Connectivity is checked asynchronously: a blocking HTTP round-trip on
     // the UI thread froze the settings dialog whenever the cloud was slow.
@@ -97,7 +98,7 @@ private:
     static QString instanceVersion(MinecraftInstance* instance);
     static qint64 instanceDirectorySize(const QString& path);
 
-private:
+   private:
     void setupUI();
     void updateAuthUI();
     void updateDeviceList();

@@ -11,7 +11,7 @@ Each entry: Context → Decision → Consequences.
 ## TD-2 — Cloud identity decoupled from local folder names
 
 **Context:** The ported engine keys instances by local folder name; renames would break linkage and violate the identity requirements.
-**Decision:** Backend issues a permanent cloud `instance_id` (UUID). The client persists a mapping in `LocalSyncDatabase` (SQLite) and sends the cloud id on every request. Folder names are display-only.
+**Decision:** Backend issues a permanent cloud `instance_id`. The client persists a mapping in `LocalSyncDatabase` (SQLite) and sends the cloud id on every request. The resolved id is also written into the instance's `instance.cfg` (`teslaInstanceId`), because the SQLite mapping is keyed by the local folder id and therefore cannot follow a folder rename by itself. Folder names are display-only.
 **Consequences:** Renames are safe; duplicate-name instances are distinct; migration needed for data created by the older client (mapping inferred on first sync).
 
 ## TD-3 — Manifest v2 with snapshot chain and tombstones

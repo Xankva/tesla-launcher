@@ -73,6 +73,9 @@ static QString cloudInstanceIdFor(MinecraftInstance* instance)
     if (!instance) {
         return QString();
     }
+    if (auto* engine = APPLICATION->syncEngine()) {
+        return engine->cloudInstanceIdFor(instance);
+    }
     const QString cloudId = instance->property("teslaInstanceId").toString();
     return cloudId.isEmpty() ? instance->id() : cloudId;
 }

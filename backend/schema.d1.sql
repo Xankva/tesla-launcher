@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS devices (
 	id INTEGER NOT NULL, 
 	uuid VARCHAR(36), 
 	account_id INTEGER, 
+	installation_id VARCHAR(64), 
 	name VARCHAR(100), 
 	platform VARCHAR(50), 
 	launcher_version VARCHAR(50), 
@@ -57,6 +58,10 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 
 CREATE UNIQUE INDEX ix_devices_uuid ON devices (uuid);
+
+CREATE UNIQUE INDEX uq_device_account_installation ON devices (account_id, installation_id);
+
+CREATE INDEX IF NOT EXISTS ix_devices_installation_id ON devices (installation_id);
 
 CREATE INDEX IF NOT EXISTS ix_devices_status ON devices (status);
 
@@ -82,7 +87,9 @@ CREATE INDEX IF NOT EXISTS ix_instances_account_id ON instances (account_id);
 
 CREATE UNIQUE INDEX ix_instances_uuid ON instances (uuid);
 
-CREATE UNIQUE INDEX ix_instances_tesla_instance_id ON instances (tesla_instance_id);
+CREATE INDEX IF NOT EXISTS ix_instances_tesla_instance_id ON instances (tesla_instance_id);
+
+CREATE UNIQUE INDEX uq_instance_account_tesla ON instances (account_id, tesla_instance_id);
 
 CREATE TABLE IF NOT EXISTS instance_revisions (
 	id INTEGER NOT NULL, 
@@ -162,3 +169,23 @@ CREATE UNIQUE INDEX ix_sync_sessions_uuid ON sync_sessions (uuid);
 CREATE INDEX IF NOT EXISTS ix_sync_sessions_instance_id ON sync_sessions (instance_id);
 
 CREATE INDEX IF NOT EXISTS ix_sync_sessions_status ON sync_sessions (status);
+
+CREATE TABLE IF NOT EXISTS refresh_sessions (
+	id INTEGER NOT NULL, 
+	jti VARCHAR(64) NOT NULL, 
+	family_id VARCHAR(36) NOT NULL, 
+	account_id INTEGER NOT NULL, 
+	expires_at DATETIME NOT NULL, 
+	created_at DATETIME, 
+	last_used_at DATETIME, 
+	revoked_at DATETIME, 
+	replaced_by_jti VARCHAR(64), 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(account_id) REFERENCES accounts (id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX ix_refresh_sessions_jti ON refresh_sessions (jti);
+
+CREATE INDEX IF NOT EXISTS ix_refresh_sessions_family_id ON refresh_sessions (family_id);
+
+CREATE INDEX IF NOT EXISTS ix_refresh_sessions_account_id ON refresh_sessions (account_id);

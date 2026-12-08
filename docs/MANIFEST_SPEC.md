@@ -71,7 +71,7 @@ A commit that removes a path includes the tombstone and omits the path from `fil
 - Snapshots are immutable. A commit never modifies an existing revision row or blob.
 - Each revision stores `snapshot_uuid`, `parent_revision`, `generation` and the SHA-256 of the canonical manifest JSON (`manifest_hash`).
 - Rollback = commit a NEW revision whose content matches an older snapshot. History is never rewritten.
-- The backend persists the manifest JSON itself as a content-addressed blob under the server-canonical hash at commit time, so every committed revision is downloadable.
+- The backend persists the manifest JSON itself as a content-addressed blob under the server-canonical hash **before** publishing the revision. If storage fails, the request returns HTTP 502 and no revision row / `latest_revision` update is committed, so a committed revision is always downloadable. Re-sending an identical commit is idempotent.
 
 ## Wire protocol
 

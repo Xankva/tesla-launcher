@@ -17,27 +17,27 @@
  */
 
 #include "TeslaAuthManager.h"
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <QUuid>
 #include "TeslaAccount.h"
 #include "TeslaDevice.h"
 #include "TeslaNetwork.h"
-#include <QNetworkAccessManager>
-#include <QNetworkRequest>
-#include <QNetworkReply>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QJsonArray>
-#include <QSettings>
-#include <QStandardPaths>
-#include <QDir>
-#include <QCryptographicHash>
-#include <QDateTime>
-#include <QCoreApplication>
-#include <QSysInfo>
 
 TeslaAuthManager* TeslaAuthManager::s_instance = nullptr;
 
-TeslaAuthManager::TeslaAuthManager(QObject* parent)
-    : QObject(parent)
+TeslaAuthManager::TeslaAuthManager(QObject* parent) : QObject(parent)
 {
     s_instance = this;
 
@@ -46,8 +46,7 @@ TeslaAuthManager::TeslaAuthManager(QObject* parent)
 
     // Initialize network manager
     m_networkManager = new TeslaSync::TimeoutNetworkAccessManager(this);
-    connect(m_networkManager, &QNetworkAccessManager::finished,
-            this, &TeslaAuthManager::onNetworkReplyFinished);
+    connect(m_networkManager, &QNetworkAccessManager::finished, this, &TeslaAuthManager::onNetworkReplyFinished);
 
     // Heartbeat keeps device online status accurate across dual-boot/crashes.
     m_heartbeatTimer.setInterval(60 * 1000);
@@ -61,23 +60,23 @@ TeslaAuthManager::TeslaAuthManager(QObject* parent)
     // Load stored credentials and device ID
     loadStoredCredentials();
 
-    // Generate device info
-    // The backend only accepts a fixed set of platform identifiers. Derive the
-    // value from the target OS instead of QSysInfo::kernelType(), which returns
-    // values like "winnt" or "darwin" that the API rejects.
-    #if defined(Q_OS_WIN)
-        m_platform = "windows";
-    #elif defined(Q_OS_MACOS)
-        m_platform = "macos";
-    #elif defined(Q_OS_LINUX)
-        m_platform = "linux";
-    #elif defined(Q_OS_FREEBSD)
-        m_platform = "freebsd";
-    #elif defined(Q_OS_OPENBSD)
-        m_platform = "openbsd";
-    #else
-        m_platform = "linux";
-    #endif
+// Generate device info
+// The backend only accepts a fixed set of platform identifiers. Derive the
+// value from the target OS instead of QSysInfo::kernelType(), which returns
+// values like "winnt" or "darwin" that the API rejects.
+#if defined(Q_OS_WIN)
+    m_platform = "windows";
+#elif defined(Q_OS_MACOS)
+    m_platform = "macos";
+#elif defined(Q_OS_LINUX)
+    m_platform = "linux";
+#elif defined(Q_OS_FREEBSD)
+    m_platform = "freebsd";
+#elif defined(Q_OS_OPENBSD)
+    m_platform = "openbsd";
+#else
+    m_platform = "linux";
+#endif
 
     m_deviceName = QSysInfo::machineHostName();
     if (m_deviceName.isEmpty()) {
@@ -199,6 +198,18 @@ void TeslaAuthManager::logout()
             auto* reply = m_networkManager->post(request, QByteArray("{}"));
             connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
         }
+    }
+
+    // Best-effort: revoke the refresh-token family server-side so the session
+    // cannot be resumed with a copied token. Access tokens are short-lived.
+    if (m_currentAccount && !m_currentAccount->refreshToken().isEmpty() && m_currentAccount->isAccessTokenValid()) {
+        QNetworkRequest request(buildUrl("/api/v1/auth/logout"));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        request.setRawHeader("Authorization", QString("Bearer %1").arg(m_currentAccount->accessToken()).toUtf8());
+        QJsonObject payload;
+        payload["refresh_token"] = m_currentAccount->refreshToken();
+        auto* reply = m_networkManager->post(request, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
     }
 
     // Clear tokens from memory
@@ -350,6 +361,7 @@ void TeslaAuthManager::registerDevice(const QString& name, const QString& platfo
     payload["name"] = deviceName;
     payload["platform"] = devicePlatform;
     payload["launcher_version"] = version;
+    payload["installation_id"] = m_installationId;
     // push_token can be added later for push notifications
 
     makeAuthenticatedRequest("/api/v1/devices/register", payload, "POST", "device_register");
@@ -380,7 +392,7 @@ void TeslaAuthManager::revokeDevice(const QString& deviceUuid)
     }
 
     QString endpoint = QString("/api/v1/devices/%1").arg(deviceUuid);
-    QJsonObject payload; // DELETE doesn't typically have body
+    QJsonObject payload;  // DELETE doesn't typically have body
 
     // We'll use a custom approach for DELETE
     QNetworkRequest request(buildUrl(endpoint));
@@ -438,8 +450,8 @@ void TeslaAuthManager::onNetworkReplyFinished(QNetworkReply* reply)
     int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     bool success = (statusCode >= 200 && statusCode < 300);
     if (!success) {
-        qWarning() << "TeslaCloud: request to" << request.endpoint << "failed: code =" << statusCode
-                   << "networkError =" << reply->error() << reply->errorString();
+        qWarning() << "TeslaCloud: request to" << request.endpoint << "failed: code =" << statusCode << "networkError =" << reply->error()
+                   << reply->errorString();
     }
     reply->deleteLater();
 
@@ -512,7 +524,7 @@ void TeslaAuthManager::handleAuthResponse(QNetworkReply* reply, const QByteArray
     // Success - create account object
     QString accessToken = response["access_token"].toString();
     QString refreshToken = response["refresh_token"].toString();
-    int expiresIn = response["expires_in"].toInt(1800); // Default 30 minutes
+    int expiresIn = response["expires_in"].toInt(1800);  // Default 30 minutes
 
     if (accessToken.isEmpty() || refreshToken.isEmpty()) {
         setError(AuthError::ServerError, "Authentication response did not contain tokens");
@@ -581,7 +593,7 @@ void TeslaAuthManager::handleTokenRefreshResponse(QNetworkReply* reply, const QB
         }
 
         setError(error, errorDetail);
-        logout(); // Force logout on refresh failure
+        logout();  // Force logout on refresh failure
         emit tokenRefreshFailed(error, errorDetail);
         return;
     }
@@ -686,8 +698,7 @@ void TeslaAuthManager::handleDeviceResponse(QNetworkReply* reply,
     clearError();
 }
 
-void TeslaAuthManager::makeRequest(const QString& endpoint, const QJsonObject& payload, const QString& method,
-                                   const QString& action)
+void TeslaAuthManager::makeRequest(const QString& endpoint, const QJsonObject& payload, const QString& method, const QString& action)
 {
     QUrl url = buildUrl(endpoint);
     QNetworkRequest request(url);
@@ -707,11 +718,13 @@ void TeslaAuthManager::makeRequest(const QString& endpoint, const QJsonObject& p
     }
 
     if (reply) {
-        m_pendingRequests[reply] = {endpoint, action, payload};
+        m_pendingRequests[reply] = { endpoint, action, payload };
     }
 }
 
-void TeslaAuthManager::makeAuthenticatedRequest(const QString& endpoint, const QJsonObject& payload, const QString& method,
+void TeslaAuthManager::makeAuthenticatedRequest(const QString& endpoint,
+                                                const QJsonObject& payload,
+                                                const QString& method,
                                                 const QString& action)
 {
     if (!m_currentAccount || !m_currentAccount->isAccessTokenValid()) {
@@ -738,7 +751,7 @@ void TeslaAuthManager::makeAuthenticatedRequest(const QString& endpoint, const Q
     }
 
     if (reply) {
-        m_pendingRequests[reply] = {endpoint, action, payload};
+        m_pendingRequests[reply] = { endpoint, action, payload };
     }
 }
 
@@ -800,6 +813,16 @@ void TeslaAuthManager::loadStoredCredentials()
     if (m_deviceId.isEmpty()) {
         m_deviceId = generateDeviceId();
         storeDeviceId(m_deviceId);
+    }
+
+    // Stable installation identity: a random UUID persisted once. Unlike the
+    // hostname it survives renames, and unlike a hardware id it stays distinct
+    // for cloned VMs or a second install on the same machine.
+    m_installationId = settings.value("installationId").toString();
+    if (m_installationId.isEmpty()) {
+        m_installationId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        settings.setValue("installationId", m_installationId);
+        settings.sync();
     }
 
     // Only restore if we have a refresh token and it might be valid
@@ -899,10 +922,10 @@ QString TeslaAuthManager::generateDeviceId() const
     // Generate a unique device ID based on hardware info
     QString hardwareId = QSysInfo::machineUniqueId();
     if (hardwareId.isEmpty()) {
-        hardwareId = QCryptographicHash::hash(
-            QSysInfo::machineHostName().toUtf8() + QCoreApplication::applicationVersion().toUtf8(),
-            QCryptographicHash::Sha256
-        ).toHex().left(32);
+        hardwareId = QCryptographicHash::hash(QSysInfo::machineHostName().toUtf8() + QCoreApplication::applicationVersion().toUtf8(),
+                                              QCryptographicHash::Sha256)
+                         .toHex()
+                         .left(32);
     }
     return QString("tsl_dev_%1").arg(hardwareId.left(16));
 }

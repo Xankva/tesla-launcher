@@ -179,3 +179,40 @@ is up to 2× on transfer-bound syncs and near-zero re-hash cost for large packs.
   against `uvicorn` is now verified end-to-end (see round-trip section); the
   second simultaneous device is covered by the backend e2e via TestClient and
   remains a scripted manual validation step in the release checklist.
+
+## Identity, session and revision-integrity pass (2026-12-07)
+
+Verified commands and results:
+
+- `cmake --build build --parallel 12` → success (`teslalauncher`, `LauncherTests`).
+- `ctest --test-dir build` → **29/29 suites pass** (`TeslaLocalSyncDatabase` now
+  includes `testCloudIdentityResolution`).
+- `backend/venv/bin/python -m pytest tests/ -q` → **44/44 pass** (25 existing +
+  19 new in `test_identity_and_sessions.py`).
+- `alembic upgrade head` on a fresh SQLite DB → success.
+- `alembic upgrade head` on a 004 SQLite DB seeded with accounts/devices/instances
+  → success; existing rows preserved, second account can reuse a Tesla ID,
+  same-account duplicates still rejected.
+- `nix build .#checks.x86_64-linux.formatting` → passes.
+
+New coverage (`backend/tests/test_identity_and_sessions.py`):
+
+- one Microsoft identity → one cloud account; different identities isolated.
+- installation-id reuse returns the same device; two installations with the
+  same hostname are distinct; the same installation id under two accounts is
+  independent; revoked devices cannot heartbeat; online status follows
+  heartbeats.
+- refresh-token rotation, replay detection (family revoked), logout revocation,
+  unknown-token rejection.
+- account-scoped instance IDs (two accounts may both own "26.3", one account
+  may not own it twice).
+- manifest storage failure returns 502 and publishes no revision.
+- idempotent commit retries create no second revision; stale baselines 409;
+  committed manifests download with snapshot metadata.
+- revision deletion rules (latest refused, child refused without force,
+  forced prune keeps the surviving snapshot downloadable); a missing manifest
+  object returns 404 instead of 500.
+- playtime sync accepts the stable Tesla ID and deduplicates retries; negative
+  durations are rejected.
+- launcher: `TeslaSync::resolveCloudInstanceId` covers legacy adoption,
+  explicit override, rename survival and no-database fallback.

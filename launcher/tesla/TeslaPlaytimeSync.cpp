@@ -17,25 +17,27 @@
  */
 
 #include "TeslaPlaytimeSync.h"
-#include "TeslaAuthManager.h"
-#include "../minecraft/MinecraftInstance.h"
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QEventLoop>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
-#include <QStandardPaths>
-#include <QDir>
-#include <QUuid>
-#include <QDateTime>
-#include <QTimer>
-#include <QCoreApplication>
-#include <QNetworkRequest>
 #include <QNetworkReply>
-#include <QEventLoop>
+#include <QNetworkRequest>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrlQuery>
+#include <QUuid>
 #include <algorithm>
+#include "../Application.h"
+#include "../minecraft/MinecraftInstance.h"
+#include "TeslaAuthManager.h"
+#include "TeslaSyncEngine.h"
 
-TeslaPlaytimeSync::TeslaPlaytimeSync(TeslaAuthManager* authManager, QObject* parent)
-    : QObject(parent), m_authManager(authManager)
+TeslaPlaytimeSync::TeslaPlaytimeSync(TeslaAuthManager* authManager, QObject* parent) : QObject(parent), m_authManager(authManager)
 {
     // Get device ID
     m_deviceId = m_authManager->deviceId();
@@ -84,7 +86,8 @@ void TeslaPlaytimeSync::initialize()
 
 QString TeslaPlaytimeSync::startSession(const QString& localInstanceId, const QString& cloudInstanceId)
 {
-    if (localInstanceId.isEmpty()) return QString();
+    if (localInstanceId.isEmpty())
+        return QString();
 
     QString instanceId = localInstanceId;
     QString teslaInstanceId = cloudInstanceId;
@@ -127,14 +130,17 @@ void TeslaPlaytimeSync::endAllActiveSessions()
 
 void TeslaPlaytimeSync::endSession(const QString& sessionUuid)
 {
-    if (!m_sessionMap.contains(sessionUuid)) return;
+    if (!m_sessionMap.contains(sessionUuid))
+        return;
 
     PlaytimeSession& session = m_sessionMap[sessionUuid];
 
-    if (session.state != SessionState::Active) return;
+    if (session.state != SessionState::Active)
+        return;
 
     session.endTime = QDateTime::currentDateTimeUtc();
-    session.durationMs = session.startTime.msecsTo(session.endTime);
+    // Clock changes can make the difference negative: never submit that.
+    session.durationMs = qMax<qint64>(0, session.startTime.msecsTo(session.endTime));
     session.state = SessionState::Ended;
 
     // Move to completed
@@ -158,7 +164,11 @@ void TeslaPlaytimeSync::recoverCrashedSessions()
         if (it.value().state == SessionState::Active) {
             PlaytimeSession session = it.value();
             session.endTime = QDateTime::currentDateTimeUtc();
-            session.durationMs = session.startTime.msecsTo(session.endTime);
+            // A crash may have happened long ago and the launcher may have
+            // been off since: cap the guess instead of submitting days of
+            // bogus playtime, and never submit a negative duration.
+            constexpr qint64 kMaxRecoveredMs = 24LL * 60 * 60 * 1000;
+            session.durationMs = qBound<qint64>(0, session.startTime.msecsTo(session.endTime), kMaxRecoveredMs);
             session.state = SessionState::Crashed;
 
             m_completedSessions.append(session);
@@ -228,24 +238,37 @@ void TeslaPlaytimeSync::submitSessionsToCloud(const QList<PlaytimeSession>& sess
         const QString& teslaInstanceId = it.key();
         const QList<PlaytimeSession>& instanceSessions = it.value();
 
-        // Find device UUID
+        // Find device UUID. Read it fresh: on the first run the backend UUID
+        // only exists after device registration, while m_deviceId was cached
+        // at construction time.
+        m_deviceId = m_authManager->deviceId();
         QString deviceUuid = m_deviceId;
-        QNetworkRequest req(QUrl(baseUrl + "/api/v1/playtime/sync"));
+        QUrl url(baseUrl + "/api/v1/playtime/sync");
+        QUrlQuery query;
+        query.addQueryItem("instance_uuid", teslaInstanceId);
+        query.addQueryItem("device_uuid", deviceUuid);
+        url.setQuery(query);
+        QNetworkRequest req(url);
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
 
         QJsonObject syncJson;
-        syncJson["instance_uuid"] = teslaInstanceId; // This needs to be the backend instance UUID
+        syncJson["instance_uuid"] = teslaInstanceId;
         syncJson["device_uuid"] = deviceUuid;
 
         QJsonArray sessionsArray;
         for (const auto& session : instanceSessions) {
             QJsonObject sessionObj;
-            sessionObj["instance_uuid"] = session.instanceId;
-            sessionObj["device_uuid"] = session.deviceId;
+            // The stable cloud identity, never the local folder name.
+            sessionObj["instance_uuid"] = teslaInstanceId;
+            sessionObj["device_uuid"] = deviceUuid;
             sessionObj["start_time"] = session.startTime.toString(Qt::ISODate);
-            sessionObj["end_time"] = session.endTime.toString(Qt::ISODate);
-            sessionObj["duration_ms"] = QJsonValue(static_cast<qlonglong>(session.durationMs));
+            // An open/crashed session has no end time: omit it instead of
+            // sending an empty string the backend cannot parse.
+            if (session.endTime.isValid()) {
+                sessionObj["end_time"] = session.endTime.toString(Qt::ISODate);
+            }
+            sessionObj["duration_ms"] = QJsonValue(static_cast<qlonglong>(qMax<qint64>(0, session.durationMs)));
             sessionsArray.append(sessionObj);
         }
         syncJson["sessions"] = sessionsArray;
@@ -386,7 +409,7 @@ TeslaPlaytimeSync::AggregatedPlaytime TeslaPlaytimeSync::getAggregatedPlaytime(c
 {
     AggregatedPlaytime result;
     result.instanceId = instanceId;
-    result.instanceName = instanceId; // Would fetch actual name
+    result.instanceName = instanceId;  // Would fetch actual name
 
     // Local sessions (from this device)
     for (const auto& session : m_completedSessions) {
@@ -463,10 +486,7 @@ QList<TeslaPlaytimeSync::PlaytimeSession> TeslaPlaytimeSync::getSessionHistory(c
     }
 
     // Sort by start time descending
-    std::sort(history.begin(), history.end(),
-              [](const PlaytimeSession& a, const PlaytimeSession& b) {
-                  return a.startTime > b.startTime;
-              });
+    std::sort(history.begin(), history.end(), [](const PlaytimeSession& a, const PlaytimeSession& b) { return a.startTime > b.startTime; });
 
     if (limit > 0 && history.size() > limit) {
         history = history.mid(0, limit);
@@ -477,7 +497,8 @@ QList<TeslaPlaytimeSync::PlaytimeSession> TeslaPlaytimeSync::getSessionHistory(c
 
 QString TeslaPlaytimeSync::formatDuration(qint64 milliseconds)
 {
-    if (milliseconds < 0) milliseconds = 0;
+    if (milliseconds < 0)
+        milliseconds = 0;
 
     qint64 seconds = milliseconds / 1000;
     qint64 minutes = seconds / 60;
@@ -498,14 +519,17 @@ QString TeslaPlaytimeSync::formatDuration(qint64 milliseconds)
 void TeslaPlaytimeSync::loadLocalSessions()
 {
     QFile file(m_storagePath);
-    if (!file.exists()) return;
+    if (!file.exists())
+        return;
 
-    if (!file.open(QIODevice::ReadOnly)) return;
+    if (!file.open(QIODevice::ReadOnly))
+        return;
 
     QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
     file.close();
 
-    if (doc.isNull() || !doc.isObject()) return;
+    if (doc.isNull() || !doc.isObject())
+        return;
 
     QJsonObject root = doc.object();
     QJsonArray sessionsArray = root["sessions"].toArray();
@@ -616,13 +640,9 @@ void TeslaPlaytimeSync::deduplicateSessions()
     QMap<QString, PlaytimeSession> uniqueSessions;
 
     for (const auto& session : m_completedSessions) {
-        QString key = QString("%1|%2|%3")
-            .arg(session.instanceId)
-            .arg(session.deviceId)
-            .arg(session.startTime.toString(Qt::ISODate));
+        QString key = QString("%1|%2|%3").arg(session.instanceId).arg(session.deviceId).arg(session.startTime.toString(Qt::ISODate));
 
-        if (!uniqueSessions.contains(key) ||
-            session.durationMs > uniqueSessions[key].durationMs) {
+        if (!uniqueSessions.contains(key) || session.durationMs > uniqueSessions[key].durationMs) {
             uniqueSessions[key] = session;
         }
     }
@@ -645,7 +665,13 @@ void TeslaPlaytimeSync::onInstanceLaunched(MinecraftInstance* instance)
     if (!instance) {
         return;
     }
-    startSession(instance->id(), instance->property("teslaInstanceId").toString());
+    QString cloudId;
+    if (auto* app = APPLICATION_DYN) {
+        if (auto* engine = app->syncEngine()) {
+            cloudId = engine->cloudInstanceIdFor(instance);
+        }
+    }
+    startSession(instance->id(), cloudId);
 }
 
 void TeslaPlaytimeSync::onInstanceClosed(MinecraftInstance* instance)
@@ -663,6 +689,7 @@ void TeslaPlaytimeSync::onSyncTimerTimeout()
 void TeslaPlaytimeSync::onAuthStateChanged(TeslaAuthManager::AuthState state)
 {
     if (state == TeslaAuthManager::AuthState::Authenticated) {
+        m_deviceId = m_authManager->deviceId();
         m_syncTimer->start();
         syncPlaytime();
     } else {

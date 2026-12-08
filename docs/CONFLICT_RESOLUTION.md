@@ -49,4 +49,29 @@ After resolution, the engine commits a new snapshot; resolution therefore produc
 
 ## Rollback
 
-Snapshot restore creates a NEW commit with the content of the chosen snapshot (`parent_revision` set to the current latest); it never rewrites history. `TeslaConflictResolver::restoreSnapshot` and the revisions API (`GET /instances/{uuid}/revisions`) drive this.
+Snapshot restore creates a NEW commit with the content of the chosen snapshot
+(`parent_revision` set to the current latest); it never rewrites history.
+`TeslaSyncEngine::listSnapshots` / `restoreSnapshot` / `deleteSnapshot` and the
+revisions API (`GET /instances/{uuid}/revisions`,
+`GET /instances/{uuid}/manifest?revision=N`,
+`DELETE /instances/{uuid}/revisions/{revision}`) drive this; the Cloud page's
+"Snapshots…" dialog exposes it. Restore downloads and SHA-256-verifies every
+file, moves extra local files to a timestamped backup directory (never
+deletes them), and only reports success after the restored state was
+committed as a new revision.
+
+## Implemented resolutions
+
+`TeslaSyncEngine::resolveConflict(instance, path, resolution)` operates on the
+persisted `ConflictRecord` (SQLite) and never reports success without an open
+conflict:
+
+| Strategy | Effect | Baseline update |
+| --- | --- | --- |
+| Keep Local | local file untouched | baseline moves to the cloud version, so the next sync uploads local |
+| Keep Cloud | cloud blob downloaded, verified, atomically applied | baseline moves to the cloud version (no-op next sync) |
+| Keep Both | local file renamed to `file.local-<timestamp>`, cloud version applied | baseline moves to the cloud version; the renamed copy is uploaded as a new file |
+| Manual Merge | true three-way merge with BASE from the cloud, LOCAL from disk, REMOTE from the cloud; conflict regions are written with explicit markers and the conflict stays open | baseline moves to the cloud version |
+
+Unresolved conflicts are persisted and reappear after a restart (Cloud page
+"Conflicts (N)…" button).

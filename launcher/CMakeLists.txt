@@ -1100,6 +1100,8 @@ SET(LAUNCHER_SOURCES
 
     ui/dialogs/TeslaConflictDialog.cpp
     ui/dialogs/TeslaConflictDialog.h
+    ui/dialogs/TeslaSnapshotsDialog.cpp
+    ui/dialogs/TeslaSnapshotsDialog.h
     ui/dialogs/TeslaSyncProgressDialog.cpp
     ui/dialogs/TeslaSyncProgressDialog.h
     ui/dialogs/ExitWaitDialog.cpp

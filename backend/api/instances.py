@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, field_validator
 import json
@@ -206,12 +207,26 @@ def create_instance(
     db: Session = Depends(get_db)
 ):
     """Register a new cloud instance."""
-    # Check if tesla_instance_id already exists
+    # Tesla IDs are local folder names: uniqueness is per account, so check
+    # only within the current account (another user may use the same name).
     result = db.execute(
-        select(Instance).where(Instance.tesla_instance_id == request.tesla_instance_id)
+        select(Instance).where(
+            Instance.tesla_instance_id == request.tesla_instance_id,
+            Instance.account_id == current_account.id,
+        )
     )
     existing = result.scalar_one_or_none()
     if existing:
+        if existing.deleted_at is not None:
+            # Reuse the soft-deleted row instead of colliding with it.
+            existing.deleted_at = None
+            existing.name = request.name
+            if request.icon_key is not None:
+                existing.icon_key = request.icon_key
+            existing.updated_at = datetime.utcnow()
+            db.commit()
+            db.refresh(existing)
+            return InstanceResponse.model_validate(existing)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Instance with this Tesla Instance ID already exists"
@@ -226,7 +241,15 @@ def create_instance(
         storage_bytes=0
     )
     db.add(instance)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent creation for the same account/id: the other request won.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Instance with this Tesla Instance ID already exists"
+        )
     db.refresh(instance)
 
     return InstanceResponse.model_validate(instance)
@@ -509,6 +532,43 @@ def create_revision(
 # Manifest Endpoints (for sync protocol)
 # ============================================================
 
+async def _persist_manifest_blob(manifest_hash: str, manifest_json: str) -> None:
+    """Store the canonical manifest bytes in object storage.
+
+    Raises on failure. Callers must not publish a revision whose manifest
+    object was not durably stored: the database row is metadata for the
+    object, not a substitute for it.
+    """
+    from api.blobs import get_storage_backend
+
+    manifest_bytes = manifest_json.encode("utf-8")
+    storage_backend = get_storage_backend()
+    exists, _ = await storage_backend.exists(manifest_hash)
+    if exists:
+        return
+
+    info = await storage_backend.initiate_upload(manifest_hash, len(manifest_bytes))
+    if is_worker_runtime():
+        binding = get_binding("BLOBS")
+        await binding.put(f"blobs/{manifest_hash[:2]}/{manifest_hash}", manifest_bytes)
+    elif settings.STORAGE_TYPE == "local":
+        target = Path(settings.STORAGE_PATH) / manifest_hash[:2] / manifest_hash
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(manifest_bytes)
+    else:
+        # MinIO/S3: upload the manifest server-side through the presigned URL
+        # returned by the single initiate call.
+        import httpx
+        upload_url = (info or {}).get("upload_url", "")
+        if not upload_url:
+            raise RuntimeError("storage backend did not provide an upload URL")
+        put = httpx.put(upload_url, content=manifest_bytes,
+                        headers={"Content-Type": "application/json"}, timeout=30.0)
+        if put.status_code // 100 != 2:
+            raise RuntimeError(f"manifest upload failed: HTTP {put.status_code}")
+    await storage_backend.complete_upload(manifest_hash, len(manifest_bytes))
+
+
 @router.post("/{instance_uuid}/manifest", response_model=ManifestResponse, status_code=status.HTTP_201_CREATED)
 async def upload_manifest(
     instance_uuid: str,
@@ -516,13 +576,21 @@ async def upload_manifest(
     current_account: Account = Depends(require_microsoft_account),
     db: Session = Depends(get_db)
 ):
-    """Upload a manifest for an instance, creating a new revision."""
-    # Verify instance ownership
+    """Upload a manifest for an instance, creating a new revision.
+
+    A revision is only published after its manifest object is durably stored,
+    so a committed revision is always downloadable. The instance row is locked
+    for the read-check-commit sequence, which serializes concurrent commits.
+    """
+    # Verify instance ownership. The row lock (ignored by SQLite, which
+    # serializes writers anyway) serializes the revision/baseline checks.
     result = db.execute(
-        select(Instance).where(
+        select(Instance)
+        .where(
             Instance.uuid == instance_uuid,
             Instance.account_id == current_account.id
         )
+        .with_for_update()
     )
     instance = result.scalar_one_or_none()
 
@@ -579,6 +647,30 @@ async def upload_manifest(
     max_revision = result.scalar() or 0
     next_revision = max_revision + 1
 
+    if request.revision == (instance.latest_revision or 0) and instance.latest_revision:
+        # Idempotent retry: the same commit may be re-sent when the previous
+        # response was lost. If the latest revision has identical content,
+        # report it as the result instead of failing the revision check.
+        latest = db.execute(
+            select(InstanceRevision).where(
+                InstanceRevision.instance_id == instance.id,
+                InstanceRevision.revision == instance.latest_revision,
+            )
+        ).scalar_one_or_none()
+        if latest and latest.manifest_hash == manifest_hash:
+            return ManifestResponse(
+                instance_id=request.instance_id,
+                revision=latest.revision,
+                baseline_revision=request.baseline_revision,
+                created_at=request.created_at,
+                files=request.files,
+                manifest_hash=manifest_hash,
+                snapshot_id=latest.snapshot_uuid,
+                parent_revision=latest.parent_revision,
+                generation=latest.generation,
+                deletions=request.deletions,
+            )
+
     # Verify revision matches expected
     if request.revision != next_revision:
         raise HTTPException(
@@ -617,6 +709,19 @@ async def upload_manifest(
         (instance.latest_revision or 0) + 1
     )
 
+    # Persist the manifest object BEFORE publishing the revision. If storage
+    # fails the database is left untouched (no dangling latest_revision).
+    try:
+        await _persist_manifest_blob(manifest_hash, manifest_json)
+    except Exception as e:
+        db.rollback()
+        import logging
+        logging.getLogger(__name__).error("Failed to persist manifest blob: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not persist the manifest in storage; revision not committed",
+        )
+
     revision = InstanceRevision(
         instance_id=instance.id,
         revision=next_revision,
@@ -631,50 +736,26 @@ async def upload_manifest(
     )
     db.add(revision)
 
-    # Persist the manifest itself as a content-addressed blob under the
-    # server-canonical hash. The client cannot be trusted to have uploaded
-    # the identical byte serialization (JSON formatting differs between
-    # client and server), and download_manifest serves this blob back.
-    # Storing it here guarantees every committed revision is downloadable.
-    try:
-        from api.blobs import get_storage_backend
-        manifest_bytes = manifest_json.encode("utf-8")
-        storage_backend = get_storage_backend()
-        exists, _ = await storage_backend.exists(manifest_hash)
-        if not exists:
-            await storage_backend.initiate_upload(manifest_hash, len(manifest_bytes))
-            # Write the actual content before completing: complete_upload
-            # verifies the object exists (local storage stats the file).
-            if is_worker_runtime():
-                binding = get_binding("BLOBS")
-                await binding.put(f"blobs/{manifest_hash[:2]}/{manifest_hash}", manifest_bytes)
-            elif settings.STORAGE_TYPE == "local":
-                target = Path(settings.STORAGE_PATH) / manifest_hash[:2] / manifest_hash
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(manifest_bytes)
-            else:
-                # MinIO/S3: upload the manifest server-side via the client.
-                import httpx
-                info = await storage_backend.initiate_upload(manifest_hash, len(manifest_bytes))
-                upload_url = info.get("upload_url", "")
-                if upload_url:
-                    put = httpx.put(upload_url, content=manifest_bytes,
-                                    headers={"Content-Type": "application/json"}, timeout=30.0)
-                    if put.status_code // 100 != 2:
-                        raise RuntimeError(f"manifest upload failed: HTTP {put.status_code}")
-            await storage_backend.complete_upload(manifest_hash, len(manifest_bytes))
-    except Exception as e:
-        # Manifest persistence must never break the commit; the manifest is
-        # also recoverable from the request payload through re-sync.
-        import logging
-        logging.getLogger(__name__).warning("Failed to persist manifest blob: %s", e)
-
     # Update instance latest revision
     instance.latest_revision = next_revision
     instance.storage_bytes = revision.total_bytes
     instance.updated_at = datetime.utcnow()
 
-    db.commit()
+    published_revision = next_revision
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another commit won the race for this revision number.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "stale_baseline",
+                "message": "Another device committed this revision first.",
+                "expected_baseline": published_revision - 1,
+                "provided_baseline": request.baseline_revision,
+            }
+        )
     db.refresh(revision)
 
     return ManifestResponse(
@@ -793,6 +874,8 @@ async def download_manifest(
                     detail="Failed to fetch manifest from storage"
                 )
             manifest_data = resp.json()
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -812,13 +895,25 @@ async def download_manifest(
             is_hidden=f.get("is_hidden", False)
         ))
 
+    deletions = []
+    for d in manifest_data.get("deletions", []):
+        deletions.append(DeletionEntry(
+            path=d["path"],
+            previous_checksum=d.get("previous_checksum"),
+            deleted_at=datetime.fromisoformat(d["deleted_at"].replace('Z', '+00:00')) if d.get("deleted_at") else None,
+        ))
+
     return ManifestResponse(
         instance_id=manifest_data.get("instance_id", instance.tesla_instance_id),
         revision=manifest_data.get("revision", rev.revision),
         baseline_revision=manifest_data.get("baseline_revision", baseline_revision),
         created_at=datetime.fromisoformat(manifest_data.get("created_at", rev.created_at.isoformat()).replace('Z', '+00:00')),
         files=files,
-        manifest_hash=rev.manifest_hash
+        manifest_hash=rev.manifest_hash,
+        snapshot_id=rev.snapshot_uuid,
+        parent_revision=rev.parent_revision,
+        generation=rev.generation,
+        deletions=deletions,
     )
 
 
@@ -831,6 +926,66 @@ async def download_revision_manifest(
 ):
     """Download the manifest for a specific revision."""
     return await download_manifest(instance_uuid, revision, current_account, db)
+
+
+@router.delete("/{instance_uuid}/revisions/{revision}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_revision(
+    instance_uuid: str,
+    revision: int,
+    force: bool = Query(False, description="Prune a revision that has children (re-parents them)"),
+    current_account: Account = Depends(require_microsoft_account),
+    db: Session = Depends(get_db)
+):
+    """Delete one historical snapshot.
+
+    The latest revision is never deletable. A revision that is the parent of
+    another revision is protected unless ``force`` is set; forcing re-parents
+    its children to the deleted revision's parent (contents are complete
+    snapshots, so no data is lost by pruning metadata). Blobs are left
+    untouched: content-addressed data may be shared with retained revisions.
+    """
+    result = db.execute(
+        select(Instance).where(
+            Instance.uuid == instance_uuid,
+            Instance.account_id == current_account.id
+        )
+    )
+    instance = result.scalar_one_or_none()
+    if not instance:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
+
+    rev = db.execute(
+        select(InstanceRevision).where(
+            InstanceRevision.instance_id == instance.id,
+            InstanceRevision.revision == revision,
+        )
+    ).scalar_one_or_none()
+    if not rev:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Revision {revision} not found")
+
+    if revision == instance.latest_revision:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete the latest revision",
+        )
+
+    children = db.execute(
+        select(InstanceRevision).where(
+            InstanceRevision.instance_id == instance.id,
+            InstanceRevision.parent_revision == revision,
+        )
+    ).scalars().all()
+    if children and not force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Revision {revision} is the parent of revision {children[0].revision}; pass force=true to prune",
+        )
+    if force:
+        for child in children:
+            child.parent_revision = rev.parent_revision
+
+    db.delete(rev)
+    db.commit()
 
 
 import hashlib

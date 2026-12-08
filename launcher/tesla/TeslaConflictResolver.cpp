@@ -17,31 +17,28 @@
  */
 
 #include "TeslaConflictResolver.h"
+#include <QCryptographicHash>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QTextStream>
 #include "TeslaAuthManager.h"
 #include "TeslaSyncEngine.h"
-#include <QFile>
-#include <QTextStream>
-#include <QFileInfo>
-#include <QDir>
-#include <QCryptographicHash>
-#include <QStandardPaths>
-#include <QDebug>
 
-class TeslaConflictResolver::Private
-{
-public:
+class TeslaConflictResolver::Private {
+   public:
     explicit Private(TeslaConflictResolver* resolver) : q(resolver) {}
 
     TeslaConflictResolver* q;
-    RetentionPolicy retentionPolicy;
 
     // Simple line-based three-way merge
-    MergeResult mergeTextFiles(
-        const QString& base,
-        const QString& local,
-        const QString& remote,
-        QString& result,
-        QList<QPair<int, QString>>& conflicts)
+    MergeResult mergeTextFiles(const QString& base,
+                               const QString& local,
+                               const QString& remote,
+                               QString& result,
+                               QList<QPair<int, QString>>& conflicts)
     {
         QStringList baseLines = base.split('\n');
         QStringList localLines = local.split('\n');
@@ -49,11 +46,8 @@ public:
 
         // Simple algorithm: find common prefix and suffix
         int prefixLen = 0;
-        while (prefixLen < baseLines.size() &&
-               prefixLen < localLines.size() &&
-               prefixLen < remoteLines.size() &&
-               baseLines[prefixLen] == localLines[prefixLen] &&
-               baseLines[prefixLen] == remoteLines[prefixLen]) {
+        while (prefixLen < baseLines.size() && prefixLen < localLines.size() && prefixLen < remoteLines.size() &&
+               baseLines[prefixLen] == localLines[prefixLen] && baseLines[prefixLen] == remoteLines[prefixLen]) {
             prefixLen++;
         }
 
@@ -61,9 +55,7 @@ public:
         int localSuffixStart = localLines.size();
         int remoteSuffixStart = remoteLines.size();
 
-        while (baseSuffixStart > prefixLen &&
-               localSuffixStart > prefixLen &&
-               remoteSuffixStart > prefixLen &&
+        while (baseSuffixStart > prefixLen && localSuffixStart > prefixLen && remoteSuffixStart > prefixLen &&
                baseLines[baseSuffixStart - 1] == localLines[localSuffixStart - 1] &&
                baseLines[baseSuffixStart - 1] == remoteLines[remoteSuffixStart - 1]) {
             baseSuffixStart--;
@@ -96,34 +88,30 @@ public:
         // For simplicity, we'll mark as conflict if both changed
         // A more sophisticated implementation would do line-by-line diff
 
-        result = local; // Default to local
-        conflicts.append({prefixLen + 1, QString("Conflict: both local and remote modified this region")});
+        result = local;  // Default to local
+        conflicts.append({ prefixLen + 1, QString("Conflict: both local and remote modified this region") });
         return MergeResult::Conflict;
     }
 
-    bool equalRange(const QStringList& a, int aStart, int aEnd,
-                    const QStringList& b, int bStart, int bEnd)
+    bool equalRange(const QStringList& a, int aStart, int aEnd, const QStringList& b, int bStart, int bEnd)
     {
-        if ((aEnd - aStart) != (bEnd - bStart)) return false;
+        if ((aEnd - aStart) != (bEnd - bStart))
+            return false;
         for (int i = 0; i < aEnd - aStart; ++i) {
-            if (a[aStart + i] != b[bStart + i]) return false;
+            if (a[aStart + i] != b[bStart + i])
+                return false;
         }
         return true;
     }
 };
 
-TeslaConflictResolver::TeslaConflictResolver(QObject* parent)
-    : QObject(parent), d(std::make_unique<Private>(this))
-{
-    d->retentionPolicy = RetentionPolicy();
-}
+TeslaConflictResolver::TeslaConflictResolver(QObject* parent) : QObject(parent), d(std::make_unique<Private>(this)) {}
 
 TeslaConflictResolver::~TeslaConflictResolver() = default;
 
-QList<TeslaSync::ConflictInfo> TeslaConflictResolver::detectConflicts(
-    const TeslaSync::Manifest& local,
-    const TeslaSync::Manifest& remote,
-    const TeslaSync::Manifest& baseline)
+QList<TeslaSync::ConflictInfo> TeslaConflictResolver::detectConflicts(const TeslaSync::Manifest& local,
+                                                                      const TeslaSync::Manifest& remote,
+                                                                      const TeslaSync::Manifest& baseline)
 {
     QList<TeslaSync::ConflictInfo> conflicts;
 
@@ -144,9 +132,12 @@ QList<TeslaSync::ConflictInfo> TeslaConflictResolver::detectConflicts(
 
     // Collect all unique paths
     QSet<QString> allPaths;
-    for (const auto& entry : local.files) allPaths.insert(entry.path);
-    for (const auto& entry : remote.files) allPaths.insert(entry.path);
-    for (const auto& entry : baseline.files) allPaths.insert(entry.path);
+    for (const auto& entry : local.files)
+        allPaths.insert(entry.path);
+    for (const auto& entry : remote.files)
+        allPaths.insert(entry.path);
+    for (const auto& entry : baseline.files)
+        allPaths.insert(entry.path);
 
     for (const QString& path : allPaths) {
         bool hasLocal = localMap.contains(path);
@@ -198,128 +189,27 @@ QList<TeslaSync::ConflictInfo> TeslaConflictResolver::detectConflicts(
     return conflicts;
 }
 
-bool TeslaConflictResolver::applyResolution(
-    const QString& teslaInstanceId,
-    const QString& filePath,
-    ResolutionStrategy strategy,
-    const TeslaSync::ConflictInfo& conflict)
-{
-    // In a real implementation, this would:
-    // 1. Get TeslaSyncEngine to perform actual file operations
-    // 2. Download remote version if needed
-    // 3. Write files to instance directory
-    // 4. Update sync state
-
-    TeslaSyncEngine* syncEngine = nullptr;
-    // Try to find sync engine - in real implementation would be passed in
-    // For now, emit signal and return true to indicate resolution recorded
-
-    switch (strategy) {
-        case ResolutionStrategy::KeepLocal:
-            // Local version wins - already present locally, no action needed
-            emit conflictResolved(filePath, strategy);
-            return true;
-
-        case ResolutionStrategy::KeepRemote:
-            // Remote version wins - would need to download remote version
-            // and overwrite local file
-            emit conflictResolved(filePath, strategy);
-            return true;
-
-        case ResolutionStrategy::KeepBoth:
-            // Save both versions - rename local to .local, download remote as original
-            emit conflictResolved(filePath, strategy);
-            return true;
-
-        case ResolutionStrategy::ManualMerge:
-            // For text files, perform three-way merge
-            if (isMergeable(filePath)) {
-                // Would open merge tool or auto-merge
-                emit conflictResolved(filePath, strategy);
-                return true;
-            }
-            return false;
-
-        case ResolutionStrategy::DownloadAsSeparate:
-            // Download conflicting version as separate file
-            emit conflictResolved(filePath, strategy);
-            return true;
-    }
-    return false;
-}
-
-bool TeslaConflictResolver::createMergedFile(
-    const QString& localPath,
-    const QString& remotePath,
-    const QString& outputPath,
-    QString& errorMessage)
-{
-    QFile localFile(localPath);
-    QFile remoteFile(remotePath);
-
-    if (!localFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        errorMessage = QString("Cannot open local file: %1").arg(localFile.errorString());
-        return false;
-    }
-    if (!remoteFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        errorMessage = QString("Cannot open remote file: %1").arg(remoteFile.errorString());
-        return false;
-    }
-
-    QString localContent = QString::fromUtf8(localFile.readAll());
-    QString remoteContent = QString::fromUtf8(remoteFile.readAll());
-
-    localFile.close();
-    remoteFile.close();
-
-    // For now, we need a baseline - in real implementation, fetch from cloud
-    QString baselineContent = localContent; // Placeholder
-
-    QString mergedContent;
-    QList<QPair<int, QString>> conflicts;
-    MergeResult result = d->mergeTextFiles(baselineContent, localContent, remoteContent, mergedContent, conflicts);
-
-    QFile outputFile(outputPath);
-    if (!outputFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        errorMessage = QString("Cannot write output file: %1").arg(outputFile.errorString());
-        return false;
-    }
-
-    QTextStream out(&outputFile);
-    out << mergedContent;
-    outputFile.close();
-
-    if (result == MergeResult::Conflict) {
-        errorMessage = QString("Merge completed with %1 conflict(s)").arg(conflicts.size());
-        // In real implementation, add conflict markers to mergedContent
-    }
-
-    return true;
-}
-
 bool TeslaConflictResolver::isMergeable(const QString& filePath) const
 {
     QFileInfo info(filePath);
     QString suffix = info.suffix().toLower();
 
     // Text-based file extensions that are safe to merge
-    static const QSet<QString> mergeableExtensions = {
-        "txt", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "config",
-        "properties", "xml", "html", "css", "js", "ts", "py", "java", "cpp",
-        "h", "hpp", "c", "cc", "cxx", "md", "markdown", "rst", "tex",
-        "sh", "bat", "ps1", "gradle", "maven", "pom", "lock"
-    };
+    static const QSet<QString> mergeableExtensions = { "txt",        "json", "yaml", "yml",    "toml",  "ini", "cfg",      "conf", "config",
+                                                       "properties", "xml",  "html", "css",    "js",    "ts",  "py",       "java", "cpp",
+                                                       "h",          "hpp",  "c",    "cc",     "cxx",   "md",  "markdown", "rst",  "tex",
+                                                       "sh",         "bat",  "ps1",  "gradle", "maven", "pom", "lock" };
 
     // Also check for known text files without extension
-    static const QSet<QString> mergeableNames = {
-        "dockerfile", "makefile", "cmake", "readme", "license", "changelog",
-        "contributing", "authors", "copying", "todo", "news", "changes"
-    };
+    static const QSet<QString> mergeableNames = { "dockerfile",   "makefile", "cmake",   "readme", "license", "changelog",
+                                                  "contributing", "authors",  "copying", "todo",   "news",    "changes" };
 
     QString fileName = info.fileName().toLower();
 
-    if (mergeableExtensions.contains(suffix)) return true;
-    if (mergeableNames.contains(fileName)) return true;
+    if (mergeableExtensions.contains(suffix))
+        return true;
+    if (mergeableNames.contains(fileName))
+        return true;
 
     // Check if file is actually text by reading first few KB
     QFile file(filePath);
@@ -328,7 +218,8 @@ bool TeslaConflictResolver::isMergeable(const QString& filePath) const
         file.close();
 
         // Check for null bytes (binary indicator)
-        if (header.contains('\0')) return false;
+        if (header.contains('\0'))
+            return false;
 
         // Check if mostly printable ASCII/UTF-8
         int printable = 0;
@@ -343,8 +234,7 @@ bool TeslaConflictResolver::isMergeable(const QString& filePath) const
     return false;
 }
 
-QList<TeslaConflictResolver::ConflictSummary> TeslaConflictResolver::summarizeConflicts(
-    const QList<TeslaSync::ConflictInfo>& conflicts)
+QList<TeslaConflictResolver::ConflictSummary> TeslaConflictResolver::summarizeConflicts(const QList<TeslaSync::ConflictInfo>& conflicts)
 {
     QList<ConflictSummary> summaries;
 
@@ -368,81 +258,11 @@ QList<TeslaConflictResolver::ConflictSummary> TeslaConflictResolver::summarizeCo
     return summaries;
 }
 
-bool TeslaConflictResolver::restoreSnapshot(
-    const QString& teslaInstanceId,
-    int revision,
-    const QString& targetDirectory,
-    QString& errorMessage)
-{
-    // In real implementation:
-    // 1. Fetch snapshot manifest from API
-    // 2. Download all blobs for that revision
-    // 3. Write files to targetDirectory
-    // 4. Verify checksums
-
-    QDir dir(targetDirectory);
-    if (!dir.exists()) {
-        if (!dir.mkpath(".")) {
-            errorMessage = "Failed to create target directory";
-            return false;
-        }
-    }
-
-    // Placeholder implementation
-    errorMessage = "Snapshot restore not fully implemented";
-    return false;
-}
-
-QList<TeslaConflictResolver::SnapshotInfo> TeslaConflictResolver::listSnapshots(const QString& teslaInstanceId)
-{
-    // In real implementation, fetch from API: GET /api/v1/instances/{id}/snapshots
-    QList<SnapshotInfo> snapshots;
-    // Placeholder
-    return snapshots;
-}
-
-bool TeslaConflictResolver::deleteSnapshot(const QString& teslaInstanceId, int revision)
-{
-    // In real implementation, call DELETE /api/v1/instances/{id}/snapshots/{revision}
-    // Check retention policy first
-    return true;
-}
-
-void TeslaConflictResolver::setRetentionPolicy(const RetentionPolicy& policy)
-{
-    d->retentionPolicy = policy;
-}
-
-TeslaConflictResolver::RetentionPolicy TeslaConflictResolver::retentionPolicy() const
-{
-    return d->retentionPolicy;
-}
-
-TeslaConflictResolver::MergeResult TeslaConflictResolver::threeWayMerge(
-    const QString& baseContent,
-    const QString& localContent,
-    const QString& remoteContent,
-    QString& mergedContent,
-    QList<QPair<int, QString>>& conflicts)
+TeslaConflictResolver::MergeResult TeslaConflictResolver::threeWayMerge(const QString& baseContent,
+                                                                        const QString& localContent,
+                                                                        const QString& remoteContent,
+                                                                        QString& mergedContent,
+                                                                        QList<QPair<int, QString>>& conflicts)
 {
     return d->mergeTextFiles(baseContent, localContent, remoteContent, mergedContent, conflicts);
-}
-
-int TeslaConflictResolver::cleanupSnapshots(const QString& teslaInstanceId)
-{
-    // In real implementation:
-    // 1. List all snapshots
-    // 2. Sort by date
-    // 3. Apply retention policy:
-    //    - Keep first snapshot if policy says so
-    //    - Keep last snapshot if policy says so
-    //    - Remove snapshots older than maxAgeDays
-    //    - Keep only maxSnapshots most recent
-    //    - Ensure total size doesn't exceed maxTotalSizeGB
-    // 4. Delete excess snapshots via API
-
-    int removed = 0;
-    // Placeholder
-    emit cleanupCompleted(removed);
-    return removed;
 }

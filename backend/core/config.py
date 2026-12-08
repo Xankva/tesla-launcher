@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Logging level")
 
+    # Development-only conveniences. Never enable in production: this would
+    # expose password-reset tokens in API responses.
+    ALLOW_DEV_TOKENS: bool = Field(default=False, description="Return dev-only tokens (password reset) in responses")
+
     # Rate Limiting
     RATE_LIMIT_REQUESTS: int = Field(default=100, description="Requests per minute for anonymous/unauthenticated clients (per IP)")
     # Authenticated sync traffic is legitimately bursty: a modpack upload

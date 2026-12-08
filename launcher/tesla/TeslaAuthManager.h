@@ -42,8 +42,8 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QObject>
-#include <QTimer>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 #include <functional>
 #include <memory>
@@ -52,17 +52,10 @@ class TeslaAccount;
 class QNetworkAccessManager;
 class QNetworkReply;
 
-class TeslaAuthManager : public QObject
-{
+class TeslaAuthManager : public QObject {
     Q_OBJECT
-public:
-    enum class AuthState {
-        Unauthenticated,
-        Authenticating,
-        Authenticated,
-        TokenExpired,
-        Error
-    };
+   public:
+    enum class AuthState { Unauthenticated, Authenticating, Authenticated, TokenExpired, Error };
     Q_ENUM(AuthState)
 
     enum class AuthError {
@@ -108,6 +101,9 @@ public:
 
     // Device identification
     virtual QString deviceId() const { return m_deviceId; }
+    //! Stable identity of this installation (persisted, independent of the
+    //! hostname). Sent during device registration.
+    QString installationId() const { return m_installationId; }
     QString deviceName() const { return m_deviceName; }
     QString platform() const { return m_platform; }
 
@@ -143,7 +139,7 @@ public:
     using AuthCallback = std::function<void(bool success, AuthError error, const QString& errorString)>;
     void setAuthStateCallback(AuthCallback callback) { m_authStateCallback = callback; }
 
-signals:
+   signals:
     void stateChanged(AuthState newState);
     void errorOccurred(AuthError error, const QString& errorString);
     void loginSucceeded();
@@ -154,10 +150,10 @@ signals:
     void accountChanged();
     void devicesChanged();
 
-private slots:
+   private slots:
     void onNetworkReplyFinished(QNetworkReply* reply);
 
-private:
+   private:
     void setState(AuthState newState);
     void setError(AuthError error, const QString& errorString);
     void clearError();
@@ -169,15 +165,21 @@ private:
     QString getStoredDeviceId() const;
     void storeDeviceId(const QString& deviceId);
 
-    void makeRequest(const QString& endpoint, const QJsonObject& payload, const QString& method = "POST",
+    void makeRequest(const QString& endpoint,
+                     const QJsonObject& payload,
+                     const QString& method = "POST",
                      const QString& action = QString());
-    void makeAuthenticatedRequest(const QString& endpoint, const QJsonObject& payload, const QString& method = "POST",
+    void makeAuthenticatedRequest(const QString& endpoint,
+                                  const QJsonObject& payload,
+                                  const QString& method = "POST",
                                   const QString& action = QString());
     QJsonObject createAuthPayload(const QString& email, const QString& password) const;
     void handleAuthResponse(QNetworkReply* reply, const QByteArray& responseData, bool isRegistration);
     void handleTokenRefreshResponse(QNetworkReply* reply, const QByteArray& responseData);
-    void handleDeviceResponse(QNetworkReply* reply, const QString& action, const QJsonObject& requestPayload,
-                             const QByteArray& responseData);
+    void handleDeviceResponse(QNetworkReply* reply,
+                              const QString& action,
+                              const QJsonObject& requestPayload,
+                              const QByteArray& responseData);
     void startDeviceHeartbeat();
     void stopDeviceHeartbeat();
 
@@ -196,6 +198,7 @@ private:
     std::shared_ptr<TeslaAccount> m_currentAccount;
 
     QString m_deviceId;
+    QString m_installationId;
     QString m_deviceName;
     QString m_platform;
 
@@ -206,7 +209,7 @@ private:
     // For tracking pending requests
     struct PendingRequest {
         QString endpoint;
-        QString action; // "login", "register", "refresh", "device_register", etc.
+        QString action;  // "login", "register", "refresh", "device_register", etc.
         QJsonObject payload;
     };
     QMap<QNetworkReply*, PendingRequest> m_pendingRequests;

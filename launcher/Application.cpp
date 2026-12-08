@@ -317,48 +317,25 @@ std::tuple<QDateTime, QString, QString, QString, QString> readLockFile(const QSt
 }
 
 /**
- * Schedule a hard process termination unless the normal shutdown wins first.
+ * Last-resort process termination after the orderly shutdown had its chance.
  *
  * Qt's shutdown waits for the global QThreadPool, so an in-flight cloud sync
- * stuck in a blocking network loop can keep the process alive indefinitely
- * after quit() (the observed "tray Exit leaves the process running" bug).
- * A detached watchdog thread is unaffected by the blocked UI thread and
- * guarantees the process actually ends.
- *
- * The first caller wins, so the shortest grace period is used. The returned
- * token cancels the watchdog (e.g. the user aborted an exit drain); cancelling
- * also allows a later quit path to arm its own watchdog.
+ * stuck in a blocking network loop can keep the process alive after quit().
+ * This watchdog is armed from aboutToQuit() - i.e. AFTER the exit drain has
+ * finished or timed out - and only guarantees the process eventually ends.
+ * It must never be armed while accepted transfers are still running.
  */
 std::atomic<bool> g_forcedExitScheduled{ false };
 
-using ForcedExitToken = std::shared_ptr<std::atomic<bool>>;
-
-ForcedExitToken scheduleForcedExit(int graceMs)
+void scheduleForcedExit(int graceMs)
 {
     if (g_forcedExitScheduled.exchange(true)) {
-        return {};
-    }
-    auto cancel = std::make_shared<std::atomic<bool>>(false);
-    std::thread([graceMs, cancel]() {
-        constexpr int stepMs = 50;
-        for (int waited = 0; waited < graceMs; waited += stepMs) {
-            if (cancel->load()) {
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(stepMs));
-        }
-        std::_Exit(0);
-    }).detach();
-    return cancel;
-}
-
-void cancelForcedExit(const ForcedExitToken& token)
-{
-    if (!token) {
         return;
     }
-    token->store(true);
-    g_forcedExitScheduled.store(false);
+    std::thread([graceMs]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(graceMs));
+        std::_Exit(0);
+    }).detach();
 }
 }  // namespace
 
@@ -1152,12 +1129,13 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
                 m_trayManager->tray()->hide();
             }
             qInfo() << "Application: tray exit requested";
-            // Arm before requestExit(): exit() emits aboutToQuit synchronously,
-            // and the first (shortest) watchdog must win.
-            const ForcedExitToken watchdog = scheduleForcedExit(3000);
+            // Do NOT arm the forced-exit watchdog here: requestExit() may
+            // legitimately drain pending uploads for minutes, and killing the
+            // process mid-transfer would abandon accepted work. The orderly
+            // drain has its own timeout; aboutToQuit arms the short backstop
+            // only after the drain has finished.
             if (!requestExit(0)) {
                 // The user aborted the exit drain: keep running.
-                cancelForcedExit(watchdog);
                 qInfo() << "Application: tray exit cancelled";
             }
         });
@@ -1175,8 +1153,11 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         if (m_backgroundSync) {
             m_backgroundSync->setInstanceRunning(instanceId, true);
         }
+        MinecraftInstance* launched = m_instances ? qobject_cast<MinecraftInstance*>(m_instances->getInstanceById(instanceId)) : nullptr;
         if (m_playtimeSync) {
-            m_playtimeSync->startSession(instanceId);
+            // Attribute playtime to the stable cloud instance, never to the
+            // local folder name the backend does not know.
+            m_playtimeSync->startSession(instanceId, m_syncEngine && launched ? m_syncEngine->cloudInstanceIdFor(launched) : QString());
         }
 
         // Pull the latest cloud state before launching. The transfer runs on
@@ -1184,12 +1165,9 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         // completion signal (the UI keeps processing events). This is
         // best-effort and never gates the launch itself.
         if (m_authManager->isAuthenticated() && m_syncEngine) {
-            MinecraftInstance* inst = m_instances->getInstanceById(instanceId);
+            MinecraftInstance* inst = launched;
             if (inst) {
-                QString cloudId = inst->property("teslaInstanceId").toString();
-                if (cloudId.isEmpty()) {
-                    cloudId = inst->id();
-                }
+                QString cloudId = m_syncEngine->cloudInstanceIdFor(inst);
                 QEventLoop pullLoop;
                 bool pullDone = false;
                 auto onDone = [&pullLoop, &pullDone, &cloudId](const QString&, const QString& cid, bool, const QString&) {
@@ -1713,11 +1691,15 @@ void Application::performMainStartupAction()
 
     // Register every instance for continuous background synchronization and
     // run the startup pull (cloud -> local reconciliation) once the UI is up.
-    auto cloudIdFor = [](MinecraftInstance* inst) {
-        const QString cloudId = inst && inst->property("teslaInstanceId").toString().size() > 0
-                                    ? inst->property("teslaInstanceId").toString()
-                                    : (inst ? inst->id() : QString());
-        return cloudId;
+    auto cloudIdFor = [this](MinecraftInstance* inst) {
+        if (inst && m_syncEngine) {
+            return m_syncEngine->cloudInstanceIdFor(inst);
+        }
+        if (!inst) {
+            return QString();
+        }
+        const QString cloudId = inst->property("teslaInstanceId").toString();
+        return cloudId.isEmpty() ? inst->id() : cloudId;
     };
     if (m_backgroundSync) {
         for (int i = 0; i < m_instances->rowCount(); ++i) {
@@ -1881,22 +1863,27 @@ void Application::finishStartupSync(bool success)
 
     // Retry automatically in the background (connection may come back).
     // This never blocks launching.
-    if (!success && requireStartupSync()) {
+    if (success) {
+        if (m_startupRetryTimer) {
+            m_startupRetryTimer->stop();
+        }
+    } else if (requireStartupSync() && m_authManager && m_authManager->isMicrosoftAccount()) {
         if (!m_startupRetryTimer) {
             m_startupRetryTimer = new QTimer(this);
             m_startupRetryTimer->setInterval(30 * 1000);
             connect(m_startupRetryTimer, &QTimer::timeout, this, [this]() {
-                if (libraryBlocked()) {
-                    m_startupSyncDone = false;
+                if (!m_authManager || !m_authManager->isMicrosoftAccount()) {
                     m_startupRetryTimer->stop();
-                    performStartupSync();
-                } else {
-                    m_startupRetryTimer->stop();
+                    return;
                 }
+                // Keep the timer running: a failed retry re-arms it through
+                // finishStartupSync().
+                m_startupSyncDone = false;
+                performStartupSync();
             });
         }
         m_startupRetryTimer->start();
-        qInfo() << "<> Tesla startup sync failed; retrying every 30 s while the library is gated";
+        qInfo() << "<> Tesla startup sync failed; retrying every 30 s";
     }
 
     qInfo() << "<> Tesla startup synchronization finished:" << (success ? "ok" : "with failures");

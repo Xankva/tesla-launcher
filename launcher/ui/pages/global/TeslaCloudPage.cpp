@@ -55,6 +55,8 @@
 #include "minecraft/PackProfile.h"
 #include "minecraft/auth/AccountList.h"
 #include "minecraft/auth/MinecraftAccount.h"
+#include "ui/dialogs/TeslaConflictDialog.h"
+#include "ui/dialogs/TeslaSnapshotsDialog.h"
 
 TeslaCloudPage::TeslaCloudPage(QWidget* parent) : QWidget(parent), BasePage()
 {
@@ -554,12 +556,15 @@ void TeslaCloudPage::updateDeviceList()
 
 namespace {
 // The launcher stores local instances under their folder name (BaseInstance::id()).
-// Tesla Cloud keys revisions by that same ID unless an explicit override was set
-// on the instance, so mirror TeslaSyncEngine::generateManifest() here.
+// The durable local<->cloud mapping lives in the sync engine, so use its
+// resolution (explicit override, SQLite mapping, then legacy local id).
 QString cloudInstanceIdFor(MinecraftInstance* instance)
 {
     if (!instance) {
         return QString();
+    }
+    if (auto* engine = APPLICATION->syncEngine()) {
+        return engine->cloudInstanceIdFor(instance);
     }
     const QString override = instance->property("teslaInstanceId").toString();
     return override.isEmpty() ? instance->id() : override;
@@ -906,6 +911,29 @@ QWidget* TeslaCloudPage::createSyncActionWidget(const QString& instanceName, con
         retryBtn->setProperty("instanceName", instanceName);
         connect(retryBtn, &QPushButton::clicked, this, [this, instanceName]() { syncInstance(instanceName); });
         layout->addWidget(retryBtn);
+
+        QPushButton* snapshotsBtn = new QPushButton(tr("Snapshots…"));
+        snapshotsBtn->setProperty("instanceName", instanceName);
+        snapshotsBtn->setToolTip(tr("Browse, restore or delete cloud snapshots of this instance"));
+        connect(snapshotsBtn, &QPushButton::clicked, this, [this, instanceName]() { openSnapshots(instanceName); });
+        layout->addWidget(snapshotsBtn);
+
+        // Unresolved conflicts are persisted in SQLite, so this stays visible
+        // after a restart until the user actually resolves them.
+        int conflictCount = 0;
+        if (auto* engine = APPLICATION->syncEngine()) {
+            if (auto* instance = findInstance(instanceName)) {
+                conflictCount = engine->openConflicts(cloudInstanceIdFor(instance)).size();
+            }
+        }
+        if (conflictCount > 0) {
+            QPushButton* conflictsBtn = new QPushButton(tr("Conflicts (%1)…").arg(conflictCount));
+            conflictsBtn->setProperty("instanceName", instanceName);
+            conflictsBtn->setStyleSheet("QPushButton { background-color: #b58900; color: black; }");
+            conflictsBtn->setToolTip(tr("Resolve files that changed differently on this device and in the cloud"));
+            connect(conflictsBtn, &QPushButton::clicked, this, [this, instanceName]() { openConflicts(instanceName); });
+            layout->addWidget(conflictsBtn);
+        }
     } else if (status == "Sync Failed") {
         QPushButton* retryBtn = new QPushButton(tr("Retry"));
         retryBtn->setProperty("instanceName", instanceName);
@@ -1078,6 +1106,96 @@ void TeslaCloudPage::uploadToCloud(const QString& instanceName)
 
     updateInstanceList();
     updateStorageUsage();
+}
+
+void TeslaCloudPage::openSnapshots(const QString& instanceName)
+{
+    MinecraftInstance* instance = findInstance(instanceName);
+    if (!instance) {
+        QMessageBox::warning(this, tr("Instance Not Found"), tr("Could not find local instance '%1'.").arg(instanceName));
+        return;
+    }
+    TeslaSnapshotsDialog dialog(instance, this);
+    dialog.exec();
+    updateInstanceList();
+}
+
+void TeslaCloudPage::openConflicts(const QString& instanceName)
+{
+    MinecraftInstance* instance = findInstance(instanceName);
+    if (!instance) {
+        QMessageBox::warning(this, tr("Instance Not Found"), tr("Could not find local instance '%1'.").arg(instanceName));
+        return;
+    }
+    auto* engine = APPLICATION->syncEngine();
+    if (!engine) {
+        return;
+    }
+    const auto records = engine->openConflicts(cloudInstanceIdFor(instance));
+    if (records.isEmpty()) {
+        QMessageBox::information(this, tr("No Conflicts"), tr("There are no unresolved conflicts for this instance."));
+        return;
+    }
+
+    TeslaConflictResolver resolver;
+    QList<TeslaConflictResolver::ConflictSummary> summaries;
+    const QString root = instance->instanceRoot();
+    for (const auto& record : records) {
+        TeslaConflictResolver::ConflictSummary summary;
+        summary.filePath = record.relativePath;
+        summary.displayName = QFileInfo(record.relativePath).fileName();
+        const QFileInfo localInfo(QDir(root).absoluteFilePath(record.relativePath));
+        summary.localSize = localInfo.exists() ? localInfo.size() : 0;
+        summary.remoteSize = 0;  // not recorded locally; shown as unknown
+        summary.localModified = localInfo.lastModified();
+        summary.remoteModified = QDateTime();
+        summary.localChecksum = record.localSha256;
+        summary.remoteChecksum = record.remoteSha256;
+        summary.isBinary = !resolver.isMergeable(record.relativePath);
+        summary.canMerge = !summary.isBinary && !record.baseSha256.isEmpty();
+        summaries.append(summary);
+    }
+
+    TeslaConflictDialog dialog(summaries, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const auto resolutions = dialog.resolutions();
+    int resolved = 0;
+    int failed = 0;
+    for (auto it = resolutions.constBegin(); it != resolutions.constEnd(); ++it) {
+        TeslaSync::ConflictResolution resolution;
+        switch (it.value()) {
+            case TeslaConflictResolver::ResolutionStrategy::KeepLocal:
+                resolution = TeslaSync::ConflictResolution::KeepLocal;
+                break;
+            case TeslaConflictResolver::ResolutionStrategy::KeepRemote:
+                resolution = TeslaSync::ConflictResolution::KeepRemote;
+                break;
+            case TeslaConflictResolver::ResolutionStrategy::KeepBoth:
+                resolution = TeslaSync::ConflictResolution::KeepBoth;
+                break;
+            case TeslaConflictResolver::ResolutionStrategy::ManualMerge:
+                resolution = TeslaSync::ConflictResolution::ManualMerge;
+                break;
+            default:
+                continue;  // not offered by the dialog
+        }
+        if (engine->resolveConflict(instance, it.key(), resolution)) {
+            ++resolved;
+        } else {
+            ++failed;
+        }
+    }
+
+    updateInstanceList();
+    if (failed > 0) {
+        QMessageBox::warning(this, tr("Conflict resolution"),
+                             tr("%1 conflict(s) resolved, %2 failed. See the launcher log for details.").arg(resolved).arg(failed));
+    } else {
+        QMessageBox::information(this, tr("Conflict resolution"), tr("%1 conflict(s) resolved.").arg(resolved));
+    }
 }
 
 void TeslaCloudPage::showSyncDetails(const QString& instanceName)

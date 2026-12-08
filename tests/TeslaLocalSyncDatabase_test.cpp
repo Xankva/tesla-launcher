@@ -23,6 +23,7 @@
 #include <QtTest/QtTest>
 
 #include "../launcher/tesla/LocalSyncDatabase.h"
+#include "../launcher/tesla/TeslaSyncEngine.h"
 
 using namespace TeslaSync;
 
@@ -37,6 +38,7 @@ class TeslaLocalSyncDatabaseTest : public QObject {
     void testOpenCreateAndSchema();
     void testDeviceIdentity();
     void testInstanceMapping();
+    void testCloudIdentityResolution();
     void testMappingUniqueness();
     void testBaseSnapshot();
     void testPendingTransferQueue();
@@ -98,6 +100,31 @@ void TeslaLocalSyncDatabaseTest::testInstanceMapping()
 
     db.unlinkInstance("local-A");
     QVERIFY(!db.cloudInstanceIdFor("local-A").has_value());
+    db.close();
+}
+
+void TeslaLocalSyncDatabaseTest::testCloudIdentityResolution()
+{
+    LocalSyncDatabase db;
+    QVERIFY(db.open(m_dbPath));
+
+    // Legacy instance: the local id is adopted and persisted.
+    QCOMPARE(TeslaSync::resolveCloudInstanceId(QString(), "local-A", &db), QString("local-A"));
+    QVERIFY(db.cloudInstanceIdFor("local-A").has_value());
+
+    // Explicit override wins over the mapping.
+    QVERIFY(db.linkInstance("local-A", "cloud-1"));
+    QCOMPARE(TeslaSync::resolveCloudInstanceId(QString(), "local-A", &db), QString("cloud-1"));
+    QCOMPARE(TeslaSync::resolveCloudInstanceId("explicit-id", "local-A", &db), QString("explicit-id"));
+
+    // Folder rename: the local id changes, the cloud identity is stable.
+    db.unlinkInstance("local-A");
+    QVERIFY(db.linkInstance("local-B", "cloud-1"));
+    QCOMPARE(TeslaSync::resolveCloudInstanceId(QString(), "local-B", &db), QString("cloud-1"));
+
+    // No database: the local id is the best available identity.
+    QCOMPARE(TeslaSync::resolveCloudInstanceId(QString(), "local-C", nullptr), QString("local-C"));
+
     db.close();
 }
 

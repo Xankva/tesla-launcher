@@ -6,17 +6,18 @@ from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, field_validator
 import secrets
+import uuid
 
 from core.auth_crypto import JWTError, hash_password as _hash_password, hash_password_async, jwt_decode, jwt_encode, verify_password as _verify_password, verify_password_async
 from core.http_client import http_get
 
 from core.config import settings
 from db.database import get_db
-from models.models import Account, Device
+from models.models import Account, Device, RefreshSession
 
 router = APIRouter()
 
@@ -150,7 +151,11 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
 
 def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """Create a JWT refresh token."""
+    """Create a JWT refresh token.
+
+    The payload carries a unique ``jti`` and the ``fid`` family id so the
+    backend can rotate it (one-time use) and detect reuse of an old token.
+    """
     to_encode = data.copy()
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
@@ -158,6 +163,35 @@ def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) 
         expire = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     to_encode.update({"exp": expire, "type": "refresh"})
     return jwt_encode(to_encode, _jwt_secret(), algorithm=settings.JWT_ALGORITHM)
+
+
+def _issue_refresh_token(db: Session, account: Account, family_id: Optional[str] = None) -> str:
+    """Create a refresh token and record its server-side session."""
+    jti = str(uuid.uuid4())
+    family = family_id or str(uuid.uuid4())
+    token = create_refresh_token({"sub": str(account.id), "jti": jti, "fid": family})
+    session = RefreshSession(
+        jti=jti,
+        family_id=family,
+        account_id=account.id,
+        expires_at=datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+    )
+    db.add(session)
+    db.commit()
+    return token
+
+
+def _revoke_refresh_family(db: Session, family_id: str) -> None:
+    """Revoke every still-active token in a refresh family."""
+    db.execute(
+        update(RefreshSession)
+        .where(
+            RefreshSession.family_id == family_id,
+            RefreshSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.utcnow())
+    )
+    db.commit()
 
 
 def decode_token(token: str) -> dict:
@@ -276,7 +310,7 @@ async def login(
 
     # Create tokens
     access_token = create_access_token({"sub": str(account.id), "email": account.email})
-    refresh_token = create_refresh_token({"sub": str(account.id)})
+    refresh_token = _issue_refresh_token(db, account)
 
     return TokenResponse(
         access_token=access_token,
@@ -385,7 +419,7 @@ async def login_with_microsoft(
             "provider": "microsoft",
         }
     )
-    refresh_token = create_refresh_token({"sub": str(account.id)})
+    refresh_token = _issue_refresh_token(db, account)
 
     return MicrosoftTokenResponse(
         access_token=access_token,
@@ -406,7 +440,11 @@ def refresh_token(
     request: RefreshRequest,
     db: Session = Depends(get_db)
 ):
-    """Refresh access token using refresh token."""
+    """Rotate a refresh token and issue a new access token.
+
+    Refresh tokens are single-use. Replaying an already-rotated (or revoked)
+    token is treated as theft: the whole token family is revoked.
+    """
     payload = decode_token(request.refresh_token)
 
     if payload.get("type") != "refresh":
@@ -416,24 +454,68 @@ def refresh_token(
         )
 
     account_id = payload.get("sub")
-    if not account_id:
+    jti = payload.get("jti")
+    if not account_id or not jti:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token payload"
         )
 
+    session = db.execute(
+        select(RefreshSession).where(RefreshSession.jti == jti)
+    ).scalar_one_or_none()
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh session not found"
+        )
+
+    if session.revoked_at is not None or session.replaced_by_jti is not None:
+        # Reuse of a consumed token: revoke every descendant token.
+        _revoke_refresh_family(db, session.family_id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token reuse detected; all sessions in this family were revoked"
+        )
+
+    if session.expires_at < datetime.utcnow():
+        session.revoked_at = datetime.utcnow()
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token expired"
+        )
+
     result = db.execute(select(Account).where(Account.id == int(account_id)))
     account = result.scalar_one_or_none()
 
-    if not account:
+    if not account or account.id != session.account_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found"
         )
 
-    # Create new tokens
+    # Rotate: the presented token is consumed and linked to its successor.
+    new_jti = str(uuid.uuid4())
+    new_refresh_token = create_refresh_token(
+        {"sub": str(account.id), "jti": new_jti, "fid": session.family_id}
+    )
+    now = datetime.utcnow()
+    session.revoked_at = now
+    session.last_used_at = now
+    session.replaced_by_jti = new_jti
+    db.add(
+        RefreshSession(
+            jti=new_jti,
+            family_id=session.family_id,
+            account_id=account.id,
+            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        )
+    )
+    db.commit()
+
     access_token = create_access_token({"sub": str(account.id), "email": account.email})
-    new_refresh_token = create_refresh_token({"sub": str(account.id)})
 
     return TokenResponse(
         access_token=access_token,
@@ -492,11 +574,11 @@ def password_reset(
     db.commit()
 
     # TODO: Send reset email with token
-    # For development, return token in response
-    return {
-        "message": "If the email exists, a reset link has been sent",
-        "dev_token": reset_token  # Remove in production
-    }
+    response = {"message": "If the email exists, a reset link has been sent"}
+    # Never expose the reset token unless explicitly enabled for development.
+    if settings.ALLOW_DEV_TOKENS:
+        response["dev_token"] = reset_token
+    return response
 
 
 @router.post("/password-reset/confirm")
@@ -538,12 +620,31 @@ def get_current_account_info(
     return AccountResponse.model_validate(current_account)
 
 
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
 @router.post("/logout")
 def logout(
     response: Response,
-    current_account: Account = Depends(get_current_account)
+    request: Optional[LogoutRequest] = None,
+    current_account: Account = Depends(get_current_account),
+    db: Session = Depends(get_db)
 ):
-    """Logout (client-side token removal)."""
-    # In a stateless JWT system, logout is client-side
-    # For refresh token invalidation, we'd need a token blacklist
+    """Logout: revoke the presented refresh-token family.
+
+    Access tokens are short-lived and stateless; the refresh family is the
+    durable credential, so revoking it ends the session for real.
+    """
+    if request and request.refresh_token:
+        try:
+            payload = jwt_decode(request.refresh_token, _jwt_secret(), algorithms=[settings.JWT_ALGORITHM])
+        except JWTError:
+            payload = None
+        if payload and payload.get("type") == "refresh" and payload.get("sub") == str(current_account.id):
+            session = db.execute(
+                select(RefreshSession).where(RefreshSession.jti == payload.get("jti"))
+            ).scalar_one_or_none()
+            if session and session.account_id == current_account.id:
+                _revoke_refresh_family(db, session.family_id)
     return {"message": "Logged out successfully"}
