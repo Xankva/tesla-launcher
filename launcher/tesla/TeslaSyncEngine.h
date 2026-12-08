@@ -77,6 +77,21 @@ struct Manifest {
     QDateTime createdAt;
     QList<FileEntry> files;
     QMap<QString, QString> directoryChecksums;  // For empty directory tracking
+    // Files that could not be read/hashed during scan. These must NOT be
+    // committed as deletions.
+    QStringList unreadableFiles;
+};
+
+struct ManifestDownloadResult {
+    enum class Status { Ok, NotFound, Error };
+    Status status = Status::Error;
+    Manifest manifest;
+    int httpStatus = 0;
+    QString error;
+
+    bool ok() const { return status == Status::Ok; }
+    bool notFound() const { return status == Status::NotFound; }
+    bool networkError() const { return status == Status::Error; }
 };
 
 struct SyncPlan {
@@ -315,6 +330,12 @@ class TeslaSyncEngine : public QObject {
     // the shared (main-thread) network manager; worker threads build one with
     // their own manager. All of them only touch their arguments and the
     // mutex-protected Private state — never instance objects.
+    //! Download a manifest. Never silently maps network/parse failures to an
+    //! empty manifest: callers must abort on Error.
+    TeslaSync::ManifestDownloadResult downloadManifestWithResult(const TeslaSync::RequestContext& ctx,
+                                                                 const QString& teslaInstanceId,
+                                                                 const QString& instanceRoot,
+                                                                 int revision = 0);
     TeslaSync::Manifest downloadManifestWith(const TeslaSync::RequestContext& ctx,
                                              const QString& teslaInstanceId,
                                              const QString& instanceRoot,

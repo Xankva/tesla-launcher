@@ -48,6 +48,7 @@ class TeslaSyncIntegrationTest : public QObject {
     void testEmptyDirectoryPreservation();
     void testUnicodeFilenames();
     void testManifestSizeParsedAs64Bit();
+    void testFirstSyncNoBaselineConflictOnDifferentContent();
 
    private:
     QTemporaryDir* m_tempDir = nullptr;
@@ -664,6 +665,53 @@ void TeslaSyncIntegrationTest::testManifestSizeParsedAs64Bit()
     QCOMPARE(manifest.files.size(), 1);
     QCOMPARE(manifest.files[0].size, bigSize);
     QVERIFY(manifest.files[0].size > 0);
+}
+
+void TeslaSyncIntegrationTest::testFirstSyncNoBaselineConflictOnDifferentContent()
+{
+    TeslaSyncEngine engine(nullptr);
+    TeslaSync::Manifest local, remote;
+    local.instanceId = "inst";
+    remote.instanceId = "inst";
+    remote.revision = 1;
+
+    TeslaSync::FileEntry localOnly;
+    localOnly.path = "config/local.txt";
+    localOnly.type = TeslaSync::FileType::File;
+    localOnly.checksum = QString(64, '1');
+    localOnly.size = 10;
+
+    TeslaSync::FileEntry remoteOnly;
+    remoteOnly.path = "mods/remote.jar";
+    remoteOnly.type = TeslaSync::FileType::File;
+    remoteOnly.checksum = QString(64, '2');
+    remoteOnly.size = 20;
+
+    TeslaSync::FileEntry bothLocal;
+    bothLocal.path = "options.txt";
+    bothLocal.type = TeslaSync::FileType::File;
+    bothLocal.checksum = QString(64, '3');
+    bothLocal.size = 5;
+    TeslaSync::FileEntry bothRemote = bothLocal;
+    bothRemote.checksum = QString(64, '4'); // different content
+
+    local.files = {localOnly, bothLocal};
+    remote.files = {remoteOnly, bothRemote};
+
+    // No baseline (first link / no recorded baseline).
+    TeslaSync::SyncPlan plan = engine.createSyncPlan(local, remote, 0);
+
+    // local-only -> upload
+    bool hasUpload = false;
+    for (const auto& e : plan.toUpload) hasUpload |= (e.path == "config/local.txt");
+    QVERIFY(hasUpload);
+    // remote-only -> download
+    bool hasDownload = false;
+    for (const auto& e : plan.toDownload) hasDownload |= (e.path == "mods/remote.jar");
+    QVERIFY(hasDownload);
+    // differing same path with no baseline -> conflict (do not overwrite either side)
+    QCOMPARE(plan.conflicts.size(), 1);
+    QCOMPARE(plan.conflicts[0], QString("options.txt"));
 }
 
 QTEST_MAIN(TeslaSyncIntegrationTest)

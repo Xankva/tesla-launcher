@@ -897,9 +897,10 @@ TeslaSync::Manifest TeslaSyncEngine::generateManifestFromRoot(const QString& ins
             entry.checksum = TeslaSync::calculateFileHashCached(filePath, knownEntry);
             // Unreadable or vanished files (e.g. lock files) hash to an empty
             // string; they cannot be addressed by the content-addressed blob
-            // store, so leave them out rather than uploading an invalid entry.
+            // store. Record them so the sync does NOT commit them as deletions.
             if (entry.checksum.isEmpty()) {
                 qWarning() << "TeslaSyncEngine: unreadable file skipped (incomplete sync):" << relativePath;
+                manifest.unreadableFiles.append(relativePath);
                 continue;
             }
             // Transient lock/temp files appear and disappear while the tree
@@ -1038,11 +1039,9 @@ bool TeslaSyncEngine::uploadManifestWith(const TeslaSync::RequestContext& ctx,
             return false;
         }
 
-        // Empty files carry no content; other devices recreate them locally.
-        if (entry.size == 0) {
-            file.close();
-            continue;
-        }
+        // Upload content for regular files, including real 0-byte files.
+        // (A 0-byte file has a real SHA-256 and must exist in blob storage so
+        // downloads can verify it; never skip based on size alone.)
 
         // Initiate upload
         QUrl initiateUrl(baseUrl + "/api/v1/blobs/upload/initiate");
@@ -1142,12 +1141,18 @@ bool TeslaSyncEngine::uploadManifestWith(const TeslaSync::RequestContext& ctx,
     // from the baseline rather than the freshly scanned (always-zero)
     // manifest revision. When the caller has no baseline (manual "upload
     // everything"), ask the server for the current revision first so we do
-    // not submit a stale revision 1.
+    // not submit a stale revision 1. Abort on manifest fetch error: guessing
+    // can fork history / cause destructive merges.
     int baseRevision = qMax(manifest.revision, manifest.baselineRevision);
     int effectiveBaseline = manifest.baselineRevision;
     if (baseRevision == 0) {
-        const TeslaSync::Manifest latest = downloadManifestWith(ctx, manifest.instanceId, instanceRoot);
-        if (latest.revision > 0) {
+        const auto latestResult = downloadManifestWithResult(ctx, manifest.instanceId, instanceRoot);
+        if (latestResult.networkError()) {
+            qWarning() << "TeslaSyncEngine: cannot determine latest revision for" << manifest.instanceId << ":" << latestResult.error;
+            return false;
+        }
+        const TeslaSync::Manifest& latest = latestResult.manifest;
+        if (latestResult.ok() && latest.revision > 0) {
             baseRevision = latest.revision;
             effectiveBaseline = latest.revision;
         }
@@ -1268,22 +1273,23 @@ TeslaSync::Manifest TeslaSyncEngine::parseManifestObject(const QJsonObject& obj)
     return manifest;
 }
 
-TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::RequestContext& ctx,
-                                                          const QString& teslaInstanceId,
-                                                          const QString& instanceRoot,
-                                                          int revision)
+TeslaSync::ManifestDownloadResult TeslaSyncEngine::downloadManifestWithResult(const TeslaSync::RequestContext& ctx,
+                                                                               const QString& teslaInstanceId,
+                                                                               const QString& instanceRoot,
+                                                                               int revision)
 {
     Q_UNUSED(instanceRoot);
-    TeslaSync::Manifest manifest;
+    TeslaSync::ManifestDownloadResult result;
+    result.status = TeslaSync::ManifestDownloadResult::Status::Error;
 
     QNetworkAccessManager* nam = ctx.nam;
     if (!nam) {
-        qWarning() << "Cannot download manifest: no network manager";
-        return manifest;
+        result.error = QStringLiteral("No network manager");
+        return result;
     }
 
-    QString accessToken = ctx.accessToken;
-    QString baseUrl = ctx.baseUrl;
+    const QString accessToken = ctx.accessToken;
+    const QString baseUrl = ctx.baseUrl;
 
     QUrl url(baseUrl + "/api/v1/instances/by-tesla-id/" + encodePathSegment(teslaInstanceId) + "/manifest");
     if (revision > 0) {
@@ -1295,54 +1301,102 @@ TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::Reque
     req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
 
     QNetworkReply* reply = nam->get(req);
-
     QEventLoop loop;
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    loop.exec();
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
 
-    QByteArray data = reply->readAll();
-    int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray data = reply->readAll();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     reply->deleteLater();
+    result.httpStatus = status;
 
-    if (status != 200) {
-        qWarning() << "Failed to download manifest:" << status << data;
-        return manifest;
+    if (status == 404) {
+        // No manifest exists (new instance / unknown revision). This is not an
+        // error - callers may treat it as empty cloud state.
+        result.status = TeslaSync::ManifestDownloadResult::Status::NotFound;
+        result.error = QStringLiteral("Manifest not found");
+        return result;
+    }
+    if (status < 200 || status >= 300) {
+        result.error = QStringLiteral("Manifest download failed (HTTP %1)").arg(status);
+        qWarning() << "Failed to download manifest:" << status << data.left(500);
+        return result;
     }
 
-    QJsonDocument doc = QJsonDocument::fromJson(data);
-    QJsonObject obj = doc.object();
-    manifest = parseManifestObject(obj);
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        result.error = QStringLiteral("Manifest JSON parse error: %1").arg(parseError.errorString());
+        qWarning() << result.error;
+        return result;
+    }
+
+    const QJsonObject obj = doc.object();
+    // A valid "no revisions yet" response is revision 0 with an empty file list.
+    result.manifest = parseManifestObject(obj);
+    if (result.manifest.instanceId.isEmpty() && !obj.contains("instance_id")) {
+        result.error = QStringLiteral("Manifest missing instance_id");
+        result.manifest = TeslaSync::Manifest();
+        return result;
+    }
 
     // Also fetch baseline manifest if needed (not for historical revisions:
-    // the caller asked for that exact snapshot).
-    if (revision == 0 && manifest.baselineRevision > 0) {
+    // the caller asked for that exact snapshot). A baseline fetch failure is
+    // an error - proceeding without baseline can misclassify deletions/edits.
+    if (revision == 0 && result.manifest.baselineRevision > 0) {
         QUrl baselineUrl(baseUrl + "/api/v1/instances/by-tesla-id/" + encodePathSegment(teslaInstanceId) +
-                         "/manifest?revision=" + QString::number(manifest.baselineRevision));
+                         "/manifest?revision=" + QString::number(result.manifest.baselineRevision));
         QNetworkRequest baselineReq(baselineUrl);
         baselineReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
 
         QNetworkReply* baselineReply = nam->get(baselineReq);
         QEventLoop baselineLoop;
         connect(baselineReply, &QNetworkReply::finished, &baselineLoop, &QEventLoop::quit);
-        baselineLoop.exec();
+        baselineLoop.exec(QEventLoop::ExcludeUserInputEvents);
 
-        QByteArray baselineData = baselineReply->readAll();
-        int baselineStatus = baselineReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray baselineData = baselineReply->readAll();
+        const int baselineStatus = baselineReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         baselineReply->deleteLater();
 
-        if (baselineStatus == 200) {
-            QJsonDocument baselineDoc = QJsonDocument::fromJson(baselineData);
-            QJsonObject baselineObj = baselineDoc.object();
-            // Store baseline in manifestCache for conflict detection
-            TeslaSync::Manifest baselineManifest = parseManifestObject(baselineObj);
-            {
-                QMutexLocker lock(&d->stateMutex);
-                d->manifestCache[teslaInstanceId + "_baseline_" + QString::number(manifest.baselineRevision)] = baselineManifest;
-            }
+        if (baselineStatus != 200) {
+            result.status = TeslaSync::ManifestDownloadResult::Status::Error;
+            result.httpStatus = baselineStatus;
+            result.error = QStringLiteral("Baseline manifest download failed (HTTP %1)").arg(baselineStatus);
+            qWarning() << result.error << baselineData.left(300);
+            result.manifest = TeslaSync::Manifest();
+            return result;
+        }
+        QJsonParseError baselineParseError;
+        const QJsonDocument baselineDoc = QJsonDocument::fromJson(baselineData, &baselineParseError);
+        if (baselineParseError.error != QJsonParseError::NoError || !baselineDoc.isObject()) {
+            result.status = TeslaSync::ManifestDownloadResult::Status::Error;
+            result.error = QStringLiteral("Baseline manifest JSON parse error: %1").arg(baselineParseError.errorString());
+            result.manifest = TeslaSync::Manifest();
+            return result;
+        }
+        TeslaSync::Manifest baselineManifest = parseManifestObject(baselineDoc.object());
+        {
+            QMutexLocker lock(&d->stateMutex);
+            d->manifestCache[teslaInstanceId + "_baseline_" + QString::number(result.manifest.baselineRevision)] = baselineManifest;
         }
     }
 
-    return manifest;
+    result.status = TeslaSync::ManifestDownloadResult::Status::Ok;
+    return result;
+}
+
+TeslaSync::Manifest TeslaSyncEngine::downloadManifestWith(const TeslaSync::RequestContext& ctx,
+                                                          const QString& teslaInstanceId,
+                                                          const QString& instanceRoot,
+                                                          int revision)
+{
+    const auto result = downloadManifestWithResult(ctx, teslaInstanceId, instanceRoot, revision);
+    if (result.ok() || result.notFound()) {
+        return result.manifest;
+    }
+    // Legacy callers expect a Manifest; return empty but never claim success.
+    qWarning() << "downloadManifestWith returning empty due to error:" << result.error;
+    return TeslaSync::Manifest();
 }
 
 TeslaSync::SyncPlan TeslaSyncEngine::createSyncPlan(const TeslaSync::Manifest& local,
@@ -1718,21 +1772,11 @@ void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx,
             d->activeSyncs[syncId].filesCompleted++;
             continue;
         }
-        // Empty files carry no content: create them locally instead of
-        // requesting a blob (an empty file's hash is never stored server-side,
-        // so the download would 404 on every sync).
-        if (entry.size == 0) {
-            const QString emptyPath = rootDir.absoluteFilePath(entry.path);
-            QFileInfo emptyInfo(emptyPath);
-            if (!emptyInfo.dir().exists()) {
-                emptyInfo.dir().mkpath(".");
-            }
-            QFile emptyFile(emptyPath);
-            if (emptyFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                emptyFile.close();
-            }
+        // Symlinks are not transferred as file content.
+        if (entry.type != TeslaSync::FileType::File) {
             QMutexLocker lock(&d->stateMutex);
             d->activeSyncs[syncId].filesCompleted++;
+            emitProgress();
             continue;
         }
         toDownload.append(entry);
@@ -1769,9 +1813,11 @@ void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx,
     QList<TeslaSync::FileEntry> toUpload;
     QList<TeslaSync::FileEntry> toUploadMultipart;
     for (const auto& entry : plan.toUpload) {
-        if (entry.type != TeslaSync::FileType::File || entry.size == 0) {
-            continue;  // nothing to store; empty files are recreated locally
+        if (entry.type != TeslaSync::FileType::File) {
+            continue;
         }
+        // Upload all real files, including legitimate 0-byte files.
+        // (0-byte files have a real SHA-256 and must exist in blob storage.)
         if (entry.size >= kMultipartThreshold) {
             toUploadMultipart.append(entry);  // resumable, uses the local DB
         } else {
@@ -1977,65 +2023,100 @@ bool TeslaSyncEngine::downloadOneFile(const TeslaSync::RequestContext& ctx,
     if (!destInfo.dir().exists()) {
         destInfo.dir().mkpath(".");
     }
-    QString tempPath = destPath + ".tsl_sync.tmp";
+    const QString tempPath = destPath + ".tsl_sync.tmp";
     QFile tempFile(tempPath);
-    tempFile.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!tempFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        {
+            QMutexLocker lock(&d->stateMutex);
+            d->pendingReplies.remove(syncId);
+        }
+        fileReply->abort();
+        fileReply->deleteLater();
+        errorOut = QStringLiteral("Failed to open temp file for %1").arg(entry.path);
+        return false;
+    }
 
     QCryptographicHash hasher(QCryptographicHash::Sha256);
     QByteArray chunk;
-    bool downloadFailed = false;
+    bool writeFailed = false;
 
     connect(fileReply, &QNetworkReply::readyRead, &downloadLoop, [&]() {
-        chunk = fileReply->read(1024 * 1024);
-        if (!chunk.isEmpty()) {
+        while (fileReply->bytesAvailable() > 0) {
+            chunk = fileReply->read(1024 * 1024);
+            if (chunk.isEmpty()) {
+                break;
+            }
             hasher.addData(chunk);
-            tempFile.write(chunk);
+            if (tempFile.write(chunk) != chunk.size()) {
+                writeFailed = true;
+                fileReply->abort();
+                break;
+            }
         }
     });
     connect(fileReply, &QNetworkReply::finished, &downloadLoop, &QEventLoop::quit);
     downloadLoop.exec();
 
     // Drain anything left in the buffer after finished.
-    chunk = fileReply->read(1024 * 1024);
-    while (!chunk.isEmpty()) {
-        hasher.addData(chunk);
-        tempFile.write(chunk);
+    while (!writeFailed && fileReply->bytesAvailable() > 0) {
         chunk = fileReply->read(1024 * 1024);
+        if (chunk.isEmpty()) {
+            break;
+        }
+        hasher.addData(chunk);
+        if (tempFile.write(chunk) != chunk.size()) {
+            writeFailed = true;
+            break;
+        }
     }
 
-    int fileStatus = fileReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const int fileStatus = fileReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const auto networkError = fileReply->error();
     {
         QMutexLocker lock(&d->stateMutex);
         d->pendingReplies.remove(syncId);
     }
     fileReply->deleteLater();
+
+    if (writeFailed) {
+        tempFile.close();
+        QFile::remove(tempPath);
+        errorOut = QStringLiteral("Failed writing %1").arg(entry.path);
+        return false;
+    }
+    if (!tempFile.flush()) {
+        tempFile.close();
+        QFile::remove(tempPath);
+        errorOut = QStringLiteral("Failed flushing %1").arg(entry.path);
+        return false;
+    }
     tempFile.close();
 
-    if (fileStatus == 200) {
-        QString actualHash = QString::fromLatin1(hasher.result().toHex());
-        if (actualHash != entry.checksum) {
-            qWarning() << "Checksum mismatch for" << entry.path << "expected" << entry.checksum << "got" << actualHash;
-            QFile::remove(tempPath);
-            errorOut = QStringLiteral("Checksum verification failed for %1").arg(entry.path);
-            return false;  // fatal: abort the sync
-        }
-
-        // Atomic rename: the verified file replaces the destination.
-        if (QFile::exists(destPath)) {
-            QFile::remove(destPath);
-        }
-        if (!QFile::rename(tempPath, destPath)) {
-            qWarning() << "Failed to rename temp file to" << destPath;
-            QFile::remove(tempPath);
-            downloadFailed = true;
-        }
-    } else {
-        downloadFailed = true;
+    if (fileStatus != 200 || networkError != QNetworkReply::NoError) {
+        qWarning() << "Failed to download file" << entry.path << ":" << fileStatus << networkError;
         QFile::remove(tempPath);
+        errorOut = QStringLiteral("Download failed for %1").arg(entry.path);
+        return false;
     }
 
-    if (downloadFailed) {
-        errorOut = QStringLiteral("Download failed for %1").arg(entry.path);
+    const QString actualHash = QString::fromLatin1(hasher.result().toHex());
+    if (actualHash.isEmpty() || actualHash != entry.checksum) {
+        qWarning() << "Checksum mismatch for" << entry.path << "expected" << entry.checksum << "got" << actualHash;
+        QFile::remove(tempPath);
+        errorOut = QStringLiteral("Checksum verification failed for %1").arg(entry.path);
+        return false;  // fatal: abort the sync
+    }
+
+    // Atomic replace: remove destination then rename temp into place.
+    if (QFile::exists(destPath) && !QFile::remove(destPath)) {
+        QFile::remove(tempPath);
+        errorOut = QStringLiteral("Failed to replace existing file %1").arg(entry.path);
+        return false;
+    }
+    if (!QFile::rename(tempPath, destPath)) {
+        qWarning() << "Failed to rename temp file to" << destPath;
+        QFile::remove(tempPath);
+        errorOut = QStringLiteral("Failed to commit %1").arg(entry.path);
         return false;
     }
 
@@ -2223,9 +2304,19 @@ TeslaSync::ValidationResult TeslaSyncEngine::validateInstance(const QString& tes
         return result;
     }
 
-    // Download remote manifest
-    TeslaSync::Manifest remote = downloadManifest(teslaInstanceId, instance);
-    if (remote.files.isEmpty() && remote.revision == 0) {
+    // Download remote manifest. Abort on fetch error (never treat as empty).
+    TeslaSync::RequestContext ctx;
+    ctx.nam = m_authManager ? m_authManager->networkManager() : nullptr;
+    ctx.accessToken = m_authManager ? m_authManager->accessToken() : QString();
+    ctx.baseUrl = m_authManager ? m_authManager->apiBaseUrl().toString() : QString();
+    const auto remoteResult = downloadManifestWithResult(ctx, teslaInstanceId, instance->instanceRoot());
+    if (remoteResult.networkError()) {
+        result.isValid = false;
+        result.errors.append(QStringLiteral("Remote manifest unavailable: %1").arg(remoteResult.error));
+        return result;
+    }
+    TeslaSync::Manifest remote = remoteResult.manifest;
+    if (remoteResult.notFound() || (remote.files.isEmpty() && remote.revision == 0)) {
         // No remote revision yet
         result.isValid = true;
         return result;
@@ -2285,8 +2376,18 @@ bool TeslaSyncEngine::repairInstance(const QString& teslaInstanceId,
         return false;
     }
 
-    // Download missing files
-    TeslaSync::Manifest remote = downloadManifest(teslaInstanceId, instance);
+    // Download missing files. Abort on manifest fetch error.
+    TeslaSync::RequestContext ctx;
+    ctx.nam = m_authManager ? m_authManager->networkManager() : nullptr;
+    ctx.accessToken = m_authManager ? m_authManager->accessToken() : QString();
+    ctx.baseUrl = m_authManager ? m_authManager->apiBaseUrl().toString() : QString();
+    const auto remoteResult = downloadManifestWithResult(ctx, teslaInstanceId, instance->instanceRoot());
+    if (!remoteResult.ok()) {
+        qWarning() << "TeslaSyncEngine: repair aborted, manifest unavailable:" << remoteResult.error;
+        emit repairCompleted(teslaInstanceId, false);
+        return false;
+    }
+    const TeslaSync::Manifest remote = remoteResult.manifest;
     QMap<QString, TeslaSync::FileEntry> remoteMap;
     for (const auto& entry : remote.files) {
         if (entry.type == TeslaSync::FileType::File) {
@@ -2294,80 +2395,40 @@ bool TeslaSyncEngine::repairInstance(const QString& teslaInstanceId,
         }
     }
 
-    QString instanceRoot = instance->instanceRoot();
+    const QString instanceRoot = instance->instanceRoot();
     QDir rootDir(instanceRoot);
-    QString baseUrl = d->q->m_authManager->apiBaseUrl().toString();
-    QString accessToken = d->q->m_authManager->accessToken();
-    QNetworkAccessManager* nam = d->q->m_authManager->networkManager();
 
     int repaired = 0;
-    int totalToRepair = validation.missingLocalFiles + validation.corruptedFiles;
-
-    for (const QString& error : validation.errors) {
-        QString path = error.mid(error.indexOf(": ") + 2);
-        if (remoteMap.contains(path)) {
-            const auto& entry = remoteMap[path];
-
-            // Download and write file
-            QUrl downloadUrl(baseUrl + "/api/v1/blobs/" + entry.checksum + "/download");
-            QNetworkRequest downloadReq(downloadUrl);
-            downloadReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
-
-            QNetworkReply* downloadReply = nam->get(downloadReq);
-            QEventLoop loop;
-            connect(downloadReply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-            loop.exec();
-
-            QByteArray data = downloadReply->readAll();
-            int status = downloadReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            downloadReply->deleteLater();
-
-            if (status == 200) {
-                QJsonDocument doc = QJsonDocument::fromJson(data);
-                QString presignedUrl = doc.object()["download_url"].toString();
-
-                QNetworkRequest fileReq;
-                prepareStorageRequest(fileReq, baseUrl, presignedUrl, accessToken);
-                QNetworkReply* fileReply = nam->get(fileReq);
-                QEventLoop fileLoop;
-                connect(fileReply, &QNetworkReply::finished, &fileLoop, &QEventLoop::quit);
-                fileLoop.exec();
-
-                QByteArray fileData = fileReply->readAll();
-                int fileStatus = fileReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                fileReply->deleteLater();
-
-                if (fileStatus == 200) {
-                    // Verify checksum
-                    QByteArray hashBytes = QCryptographicHash::hash(fileData, QCryptographicHash::Sha256);
-                    QString actualHash = QString::fromLatin1(hashBytes.toHex());
-                    if (actualHash == entry.checksum) {
-                        QString destPath = rootDir.absoluteFilePath(path);
-                        QFileInfo destInfo(destPath);
-                        if (!destInfo.dir().exists()) {
-                            destInfo.dir().mkpath(".");
-                        }
-
-                        QString tempPath = destPath + ".tsl_sync.tmp";
-                        QFile tempFile(tempPath);
-                        if (tempFile.open(QIODevice::WriteOnly)) {
-                            tempFile.write(fileData);
-                            tempFile.close();
-
-                            if (QFile::exists(destPath)) {
-                                QFile::remove(destPath);
-                            }
-                            QFile::rename(tempPath, destPath);
-                            repaired++;
-                        }
-                    }
-                }
-            }
+    for (const QString& err : validation.errors) {
+        const QString path = err.mid(err.indexOf(": ") + 2);
+        if (!remoteMap.contains(path)) {
+            continue;
+        }
+        const auto& entry = remoteMap[path];
+        QString dlError;
+        // Reuse safe download path (temp file + hash verify + atomic replace).
+        const QString repairSyncId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        {
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs[repairSyncId].syncId = repairSyncId;
+            d->activeSyncs[repairSyncId].status = TeslaSync::SyncStatus::Running;
+        }
+        const bool ok = downloadOneFile(ctx, entry, rootDir, repairSyncId, dlError);
+        {
+            QMutexLocker lock(&d->stateMutex);
+            d->activeSyncs.remove(repairSyncId);
+            d->cancelledSyncs.remove(repairSyncId);
+        }
+        if (ok) {
+            repaired++;
+        } else {
+            qWarning() << "TeslaSyncEngine: repair failed for" << path << ":" << dlError;
         }
     }
 
-    emit repairCompleted(teslaInstanceId, repaired > 0);
-    return repaired > 0;
+    const bool success = repaired > 0 && repaired >= (validation.missingLocalFiles + validation.corruptedFiles);
+    emit repairCompleted(teslaInstanceId, success);
+    return success;
 }
 
 QList<TeslaSync::ConflictInfo> TeslaSyncEngine::detectConflicts(const TeslaSync::Manifest& local,
@@ -2421,7 +2482,12 @@ bool TeslaSyncEngine::resolveConflict(MinecraftInstance* instance, const QString
     ctx.baseUrl = m_authManager->apiBaseUrl().toString();
 
     // The authoritative remote snapshot: conflict records only store hashes.
-    const TeslaSync::Manifest remote = downloadManifestWith(ctx, cloudId, instanceRoot);
+    const auto remoteResult = downloadManifestWithResult(ctx, cloudId, instanceRoot);
+    if (!remoteResult.ok() && !remoteResult.notFound()) {
+        qWarning() << "TeslaSyncEngine: cannot resolve conflict, remote manifest unavailable:" << remoteResult.error;
+        return false;
+    }
+    const TeslaSync::Manifest remote = remoteResult.manifest;
     TeslaSync::FileEntry remoteEntry;
     bool remoteHasFile = false;
     for (const auto& entry : remote.files) {
@@ -2744,11 +2810,16 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
 
     qInfo() << "TeslaSyncEngine: incremental sync" << localId << "reason:" << reason;
 
-    // 1. Fetch the latest remote manifest (empty when the cloud instance is
-    //    new; the first push then becomes an initial upload).
-    TeslaSync::Manifest remote = downloadManifestWith(ctx, cloudId, instanceRoot);
+    // 1. Fetch the latest remote manifest. Abort on any network/parse error:
+    //    treating an error as "empty cloud" can delete local files.
+    const auto remoteResult = downloadManifestWithResult(ctx, cloudId, instanceRoot);
+    if (remoteResult.networkError()) {
+        qWarning() << "TeslaSyncEngine: aborting incremental sync for" << localId << "- remote manifest unavailable:" << remoteResult.error;
+        return false;
+    }
+    TeslaSync::Manifest remote = remoteResult.manifest;
     qInfo() << "TeslaSyncEngine: remote manifest for" << localId << "revision" << remote.revision << "baseline" << remote.baselineRevision
-            << "files" << remote.files.size();
+            << "files" << remote.files.size() << (remoteResult.notFound() ? "(not found/empty)" : "");
 
     // 2. Load the base (last synced) manifest from the local database when
     //    available; fall back to the remote's recorded baseline.
@@ -2830,11 +2901,14 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
     }
     TeslaSync::SyncPlan plan = createSyncPlan(local, remote, remote.baselineRevision > 0 ? remote.baselineRevision : baseline.revision);
 
-    // 4b. Safety net against wiping the cloud copy. A local tree that is
-    //     missing most of the files the cloud still has is almost always
-    //     half-created, moved or corrupted (for example a fresh instance that
-    //     reused an existing cloud id), not an intentional mass deletion.
-    //     Restore the remote files instead of propagating the deletions.
+    // 4b. Safety net: never silently propagate a suspicious mass deletion.
+    // - If the local folder is missing/empty but remote has data, restore
+    //   remote files (wiped/corrupt local tree) and do NOT delete cloud.
+    // - If we have a real baseline and most baseline-backed remote files are
+    //   missing locally, block auto-propagation (could be legitimate delete or
+    //   accidental loss); require explicit resolution by surfacing conflicts.
+    // - On first link (no baseline) do NOT trigger: P0-5 requires upload
+    //   local-only/download remote-only/conflict on differing paths.
     {
         QSet<QString> localPaths;
         for (const auto& e : local.files) {
@@ -2851,9 +2925,13 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
                 missingRemote.append(e);
             }
         }
-        if (remoteFiles >= 10 && missingRemote.size() * 2 > remoteFiles) {
-            qWarning() << "TeslaSyncEngine:" << localId << "is missing" << missingRemote.size() << "of" << remoteFiles
-                       << "cloud files - restoring from cloud instead of deleting them";
+        const bool massMissing = (remoteFiles >= 10 && missingRemote.size() * 2 > remoteFiles);
+        const bool localLooksEmpty = local.files.isEmpty();
+        const bool hasBaseline = baseline.revision > 0 || !baseline.files.isEmpty();
+        if (massMissing && localLooksEmpty) {
+            // Local tree wiped/corrupt: restore from cloud, do not delete remote.
+            qWarning() << "TeslaSyncEngine:" << localId << "local tree empty but remote has" << remoteFiles
+                       << "files - restoring from cloud instead of deleting them";
             plan.toUpload.clear();
             plan.toDeleteLocal.clear();
             plan.conflicts.clear();
@@ -2863,31 +2941,51 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
             for (const auto& e : missingRemote) {
                 plan.totalBytesDown += e.size;
             }
+        } else if (massMissing && hasBaseline) {
+            // Real baseline exists but many remote files disappeared locally.
+            // Do not silently delete cloud; convert deletions to conflicts so
+            // the user/next step can decide.
+            qWarning() << "TeslaSyncEngine:" << localId << "is missing" << missingRemote.size() << "of" << remoteFiles
+                       << "cloud files with a known baseline - refusing to auto-propagate mass deletion";
+            for (const auto& e : missingRemote) {
+                if (!plan.conflicts.contains(e.path)) {
+                    plan.conflicts.append(e.path);
+                }
+            }
+            // Keep downloads/uploads that are not mass-deletions? safest to
+            // only block the destructive omission by leaving conflicts; uploads
+            // can still proceed. Do not clear toUpload.
+            plan.toDeleteLocal.clear();
         }
+        // No baseline + local has files => first link; let normal plan stand.
     }
 
     // 5. Detect conflicts and preserve every version before touching files.
+    // Conflicts must NEVER overwrite the cloud copy. We keep local files
+    // untouched and force the committed manifest to retain the remote entry
+    // (or omit the path when remote deleted it) for every conflicting path.
+    QSet<QString> conflictSet;
+    QMap<QString, TeslaSync::FileEntry> remoteByPathForConflict;
+    for (const auto& e : remote.files) {
+        remoteByPathForConflict[e.path] = e;
+    }
     if (!plan.conflicts.isEmpty()) {
         qWarning() << "TeslaSyncEngine:" << plan.conflicts.size() << "conflict(s) detected for" << localId
                    << "- preserving local copy, remote copy recorded in cloud history";
-        // Keep the local file untouched; conflicts remain visible because the
-        // remote snapshot retains the conflicting version. A future sync of
-        // the same content is a no-op, so nothing is silently lost.
-        if (m_localDb) {
-            QMap<QString, TeslaSync::FileEntry> localMap, remoteMap, baseMap;
-            for (const auto& e : local.files)
-                localMap[e.path] = e;
-            for (const auto& e : remote.files)
-                remoteMap[e.path] = e;
-            for (const auto& e : baseline.files)
-                baseMap[e.path] = e;
-            for (const QString& conflictPath : plan.conflicts) {
+        QMap<QString, TeslaSync::FileEntry> localMap, baseMap;
+        for (const auto& e : local.files)
+            localMap[e.path] = e;
+        for (const auto& e : baseline.files)
+            baseMap[e.path] = e;
+        for (const QString& conflictPath : plan.conflicts) {
+            conflictSet.insert(conflictPath);
+            if (m_localDb) {
                 TeslaSync::ConflictRecord record;
                 record.conflictId = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 record.cloudInstanceId = cloudId;
                 record.relativePath = conflictPath;
                 record.localSha256 = localMap.value(conflictPath).checksum;
-                record.remoteSha256 = remoteMap.value(conflictPath).checksum;
+                record.remoteSha256 = remoteByPathForConflict.value(conflictPath).checksum;
                 record.baseSha256 = baseMap.value(conflictPath).checksum;
                 record.state = QStringLiteral("open");
                 record.localCopyPath = QDir(instanceRoot).absoluteFilePath(conflictPath);
@@ -2989,7 +3087,32 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
 
     // Final guard before the commit: never upload a snapshot that would
     // delete most of the remote tree (the merged manifest is regenerated from
-    // the local tree, so deletions propagate by omission).
+    // the local tree, so deletions propagate by omission). Also preserve the
+    // remote version for every unresolved conflict so conflicts never overwrite
+    // the cloud.
+    // Also preserve remote entries for files that were unreadable locally:
+    // unreadable != deleted.
+    QMap<QString, TeslaSync::FileEntry> mergedMap;
+    for (const auto& e : merged.files) {
+        mergedMap[e.path] = e;
+    }
+    for (const QString& p : merged.unreadableFiles) {
+        // keep remote version if it exists; never drop it from manifest
+        if (remoteByPathForConflict.contains(p)) {
+            mergedMap[p] = remoteByPathForConflict[p];
+        }
+    }
+    if (!conflictSet.isEmpty()) {
+        for (const QString& p : conflictSet) {
+            if (remoteByPathForConflict.contains(p)) {
+                mergedMap[p] = remoteByPathForConflict[p];  // keep cloud version
+            } else {
+                mergedMap.remove(p);  // remote deleted it; do not resurrect local
+            }
+        }
+    }
+    merged.files = mergedMap.values();
+
     if (remote.revision > 0) {
         QSet<QString> mergedPaths;
         for (const auto& e : merged.files) {
@@ -3002,6 +3125,9 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
                 continue;
             }
             ++remoteFiles;
+            if (conflictSet.contains(e.path)) {
+                continue;  // conflicts are intentionally preserved as remote
+            }
             if (!mergedPaths.contains(e.path)) {
                 ++lost;
             }
@@ -3223,9 +3349,14 @@ bool TeslaSyncEngine::restoreSnapshot(MinecraftInstance* instance, int revision)
     const QString instanceRoot = instance->instanceRoot();
     qInfo() << "TeslaSyncEngine: restoring snapshot" << revision << "for" << cloudId;
 
-    const TeslaSync::Manifest snapshot = downloadManifestWith(ctx, cloudId, instanceRoot, revision);
-    if (snapshot.revision != revision || snapshot.files.isEmpty()) {
-        qWarning() << "TeslaSyncEngine: snapshot" << revision << "is unavailable or empty - nothing restored";
+    const auto snapshotResult = downloadManifestWithResult(ctx, cloudId, instanceRoot, revision);
+    if (!snapshotResult.ok()) {
+        qWarning() << "TeslaSyncEngine: snapshot" << revision << "is unavailable - nothing restored:" << snapshotResult.error;
+        return false;
+    }
+    const TeslaSync::Manifest snapshot = snapshotResult.manifest;
+    if (snapshot.revision != revision) {
+        qWarning() << "TeslaSyncEngine: snapshot revision mismatch for" << revision << "- nothing restored";
         return false;
     }
 
