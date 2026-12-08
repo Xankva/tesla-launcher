@@ -309,12 +309,14 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     engine.setBaselineManifestForTest("test_instance", 1, baseline5);
     TeslaSync::SyncPlan plan5 = engine.createSyncPlan(local5, remote5, 1);
 
-    // Should upload (file is new locally, not in remote)
+    // Remote deleted, local unchanged since baseline -> delete locally (propagate deletion).
     QCOMPARE(plan5.conflicts.size(), 0);
-    QCOMPARE(plan5.toUpload.size(), 1);
-    QCOMPARE(plan5.toUpload[0].path, "config/old.json");
+    QCOMPARE(plan5.toUpload.size(), 0);
+    QCOMPARE(plan5.toDownload.size(), 0);
+    QCOMPARE(plan5.toDeleteLocal.size(), 1);
+    QCOMPARE(plan5.toDeleteLocal[0], "config/old.json");
 
-    // Test case: file deleted on remote, but baseline differs (conflict)
+    // Test case: file deleted on remote, but local was modified -> conflict (keep both).
     TeslaSync::Manifest local6, remote6, baseline6;
     local6.instanceId = "test_instance";
     remote6.instanceId = "test_instance";
@@ -333,13 +335,12 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     engine.setBaselineManifestForTest("test_instance", 1, baseline6);
     TeslaSync::SyncPlan plan6 = engine.createSyncPlan(local6, remote6, 1);
 
-    // Should delete locally (remote deleted, baseline matches remote - wait, remote doesn't have it)
-    // Actually: local has it, remote doesn't, baseline has different content
-    // This means local modified from baseline, remote deleted -> conflict or delete local?
-    // Per our logic: if baseline != local and !hasRemote -> toDeleteLocal
-    QCOMPARE(plan6.conflicts.size(), 0);
-    QCOMPARE(plan6.toDeleteLocal.size(), 1);
-    QCOMPARE(plan6.toDeleteLocal[0], "config/old.json");
+    // Remote deleted, local modified since baseline -> conflict (do not silently delete/upload).
+    QCOMPARE(plan6.conflicts.size(), 1);
+    QCOMPARE(plan6.conflicts[0], "config/old.json");
+    QCOMPARE(plan6.toUpload.size(), 0);
+    QCOMPARE(plan6.toDownload.size(), 0);
+    QCOMPARE(plan6.toDeleteLocal.size(), 0);
 
     // Test case: file deleted locally, unchanged on remote -> propagate the
     // deletion instead of downloading the file back.
@@ -359,7 +360,7 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     QCOMPARE(plan7.toUpload.size(), 0);
     QCOMPARE(plan7.toDeleteLocal.size(), 0);
 
-    // Test case: file deleted locally but changed on remote -> keep remote content.
+    // Test case: file deleted locally but changed on remote -> conflict (keep both).
     TeslaSync::Manifest local8, remote8, baseline8;
     local8.instanceId = "test_instance";
     remote8.instanceId = "test_instance";
@@ -373,9 +374,12 @@ void TeslaSyncIntegrationTest::testSyncPlanCreation_ThreeWayDiff()
     engine.setBaselineManifestForTest("test_instance", 1, baseline8);
     TeslaSync::SyncPlan plan8 = engine.createSyncPlan(local8, remote8, 1);
 
-    QCOMPARE(plan8.conflicts.size(), 0);
-    QCOMPARE(plan8.toDownload.size(), 1);
-    QCOMPARE(plan8.toDownload[0].checksum, "remote_changed_hash");
+    // Deleted locally, modified remotely since baseline -> ambiguous, conflict.
+    QCOMPARE(plan8.conflicts.size(), 1);
+    QCOMPARE(plan8.conflicts[0], "config/old.json");
+    QCOMPARE(plan8.toDownload.size(), 0);
+    QCOMPARE(plan8.toUpload.size(), 0);
+    QCOMPARE(plan8.toDeleteLocal.size(), 0);
 }
 
 void TeslaSyncIntegrationTest::testConflictDetection_ThreeWay()

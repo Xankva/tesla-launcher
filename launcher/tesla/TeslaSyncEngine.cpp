@@ -1508,30 +1508,39 @@ TeslaSync::SyncPlan TeslaSyncEngine::createSyncPlan(const TeslaSync::Manifest& l
             if (remoteEntry.type != TeslaSync::FileType::File) {
                 continue;
             }
-            if (hasBaseline && baselineEntry.checksum == remoteEntry.checksum) {
+            if (!hasBaseline) {
+                // No baseline (first sync/link): remote-only file -> download.
+                plan.toDownload.append(remoteEntry);
+                plan.totalBytesDown += remoteEntry.size;
+            } else if (baselineEntry.checksum == remoteEntry.checksum) {
                 // Unchanged remotely since the last sync: this is a local
-                // deletion, not a new remote file. The merged snapshot is
-                // regenerated from the local tree, so the deletion
-                // propagates by omission on the next commit.
+                // deletion, not a new remote file. Deletion propagates by
+                // omission on the next commit.
                 continue;
+            } else {
+                // Deleted locally but changed remotely since baseline -> conflict.
+                // Keep both; never silently restore/overwrite.
+                plan.conflicts.append(path);
             }
-            // New on remote, or changed remotely while deleted locally
-            // (remote wins - the content is preserved rather than lost).
-            plan.toDownload.append(remoteEntry);
-            plan.totalBytesDown += remoteEntry.size;
         } else if (hasLocal && !hasRemote) {
-            // File deleted on remote. Only regular files participate in
-            // transfers; directory entries exist purely for manifest shape.
+            // Local has a file the remote tree lacks.
+            // Only regular files participate in transfers; directory entries
+            // exist purely for manifest shape.
             if (localEntry.type != TeslaSync::FileType::File) {
                 continue;
             }
-            if (!hasBaseline || (hasBaseline && baselineEntry.checksum == localEntry.checksum)) {
-                // Baseline matches local or no baseline - local is new, upload
+            if (!hasBaseline) {
+                // No baseline (first sync/link): local-only file -> upload.
                 plan.toUpload.append(localEntry);
                 plan.totalBytesUp += localEntry.size;
-            } else {
-                // Baseline differs from local - file was deleted on remote, delete locally
+            } else if (baselineEntry.checksum == localEntry.checksum) {
+                // Unchanged locally since baseline, but missing remotely ->
+                // remote deletion wins. Delete locally (caller backs up).
                 plan.toDeleteLocal.append(path);
+            } else {
+                // Local modified since baseline, but remote deleted it ->
+                // conflict. Keep both; never silently delete or overwrite.
+                plan.conflicts.append(path);
             }
         } else if (hasLocal && hasRemote) {
             if (localEntry.type == TeslaSync::FileType::File && remoteEntry.type == TeslaSync::FileType::File &&
@@ -1859,9 +1868,23 @@ void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx,
 
         QString filePath = rootDir.absoluteFilePath(path);
         if (QFile::exists(filePath)) {
-            if (!QFile::remove(filePath)) {
-                qWarning() << "Failed to delete file:" << filePath;
-                const QString message = QStringLiteral("Failed to delete %1").arg(path);
+            // Never silently destroy local data: move to a backup folder first.
+            const QString backupRoot = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/tesla/deleted-backups/" +
+                                       QString(teslaInstanceId).replace('/', '_') + "/" +
+                                       QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmsszzz");
+            const QString backupPath = QDir(backupRoot).absoluteFilePath(path);
+            QFileInfo backupInfo(backupPath);
+            if (!backupInfo.dir().exists()) {
+                backupInfo.dir().mkpath(".");
+            }
+            bool moved = QFile::rename(filePath, backupPath);
+            if (!moved) {
+                // Cross-device rename can fail; fall back to copy+remove.
+                moved = QFile::copy(filePath, backupPath) && QFile::remove(filePath);
+            }
+            if (!moved) {
+                qWarning() << "Failed to back up file before deletion:" << filePath;
+                const QString message = QStringLiteral("Failed to back up %1 before deletion").arg(path);
                 {
                     QMutexLocker lock(&d->stateMutex);
                     auto& progress = d->activeSyncs[syncId];
@@ -1871,6 +1894,7 @@ void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx,
                 emit syncCompleted(syncId, false, message);
                 return;
             }
+            qInfo() << "TeslaSyncEngine: backed up deleted local file to" << backupPath;
             // Try to remove empty parent directories
             QFileInfo info(filePath);
             QDir dir = info.dir();
