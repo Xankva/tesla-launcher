@@ -366,7 +366,11 @@ class TeslaSyncEngine : public QObject {
                          const QDir& rootDir,
                          const QString& syncId,
                          QString& errorOut);
-    bool uploadOneFile(const TeslaSync::RequestContext& ctx, const TeslaSync::FileEntry& entry, const QDir& rootDir, const QString& syncId);
+    bool uploadOneFile(const TeslaSync::RequestContext& ctx,
+                       const TeslaSync::FileEntry& entry,
+                       const QDir& rootDir,
+                       const QString& syncId,
+                       QString* errorOut = nullptr);
     //! Pure filesystem scan (no instance object access; worker-safe).
     //! `known` optionally maps relative paths to previously scanned entries:
     //! unchanged files (same size and mtime) reuse their checksum.
