@@ -334,8 +334,10 @@ class UploadInitiateRequest(BaseModel):
     @field_validator("size")
     @classmethod
     def validate_size(cls, v):
-        if v <= 0:
-            raise ValueError("Size must be positive")
+        # Empty files are valid sync entries (for example, intentionally
+        # empty mod configuration files). Only negative sizes are invalid.
+        if v < 0:
+            raise ValueError("Size must be non-negative")
         if v > settings.MAX_FILE_SIZE:
             raise ValueError(f"File size exceeds maximum allowed ({settings.MAX_FILE_SIZE} bytes)")
         return v
