@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QDir>
 #include <QHash>
@@ -93,6 +94,13 @@ struct ManifestDownloadResult {
     bool notFound() const { return status == Status::NotFound; }
     bool networkError() const { return status == Status::Error; }
 };
+
+/**
+ * Return true only when a manifest GET 404 means the cloud instance itself
+ * does not exist. A missing revision or stored manifest blob is a sync error,
+ * not an empty/new instance.
+ */
+bool isUnregisteredCloudInstance404(int httpStatus, const QByteArray& responseBody, int requestedRevision);
 
 struct SyncPlan {
     QString instanceId;
