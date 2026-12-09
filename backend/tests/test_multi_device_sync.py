@@ -312,3 +312,13 @@ def test_playtime_sync_accepts_launcher_array_payload(client):
     )
     assert aggregate.status_code == 200, aggregate.text
     assert aggregate.json()["total_duration_ms"] == 90_000
+
+
+def test_zero_byte_blob_upload_and_download(client):
+    """Empty files must pass the same content-addressed upload path as other files."""
+    headers = _microsoft_login(client, f"empty-blob-{uuid.uuid4().hex[:8]}")
+
+    digest = _upload_blob(client, headers, b"")
+
+    assert digest == _sha256(b"")
+    assert _download_blob(client, headers, digest) == b""
