@@ -131,6 +131,9 @@ jobs:
           cmake --build --preset default --config "$BUILD_TYPE"
 
       - name: Run tests
+        env:
+          # Qt GUI-linked tests run on headless Linux runners; avoid requiring X11.
+          QT_QPA_PLATFORM: ${{ runner.os == 'Linux' && 'offscreen' || '' }}
         run: |
           ctest --test-dir build --build-config "$BUILD_TYPE" --output-on-failure
 
