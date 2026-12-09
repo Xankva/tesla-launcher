@@ -82,17 +82,24 @@ bool localMapHasKey(const TeslaSync::Manifest& manifest, const QString& path)
 struct SyncHttpResult {
     int status = 0;
     QByteArray body;
+    QNetworkReply::NetworkError networkError = QNetworkReply::NoError;
+    QString networkErrorString;
 };
 
 // Executes the request produced by `send`, retrying HTTP 429 responses after
-// the server-provided Retry-After delay (capped so a sync cannot hang for
-// minutes). The QNetworkReply is consumed and scheduled for deletion.
-SyncHttpResult executeWithRateLimitRetry(const std::function<QNetworkReply*()>& send, int maxAttempts = 5)
+// the server-provided Retry-After delay. When explicitly enabled, it also
+// retries transient network failures and HTTP 5xx responses. That mode is
+// reserved for idempotent blob PUTs; non-idempotent API POSTs keep their
+// existing retry behavior to avoid duplicate reference-count updates.
+SyncHttpResult executeWithRateLimitRetry(const std::function<QNetworkReply*()>& send,
+                                         int maxAttempts = 5,
+                                         bool retryTransientErrors = false)
 {
     SyncHttpResult result;
     for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
         QNetworkReply* reply = send();
         if (!reply) {
+            result.networkErrorString = QStringLiteral("Network manager returned no reply");
             return result;
         }
         QEventLoop loop;
@@ -103,6 +110,8 @@ SyncHttpResult executeWithRateLimitRetry(const std::function<QNetworkReply*()>& 
 
         result.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         result.body = reply->readAll();
+        result.networkError = reply->error();
+        result.networkErrorString = reply->errorString();
 
         int waitSeconds = 0;
         if (result.status == 429) {
@@ -119,16 +128,39 @@ SyncHttpResult executeWithRateLimitRetry(const std::function<QNetworkReply*()>& 
                 waitSeconds = 5;
             }
             waitSeconds = qBound(1, waitSeconds, 60);
+        } else if (retryTransientErrors &&
+                   (result.status >= 500 ||
+                    (result.status == 0 && result.networkError != QNetworkReply::NoError))) {
+            // Bounded exponential backoff for idempotent blob transfers.
+            waitSeconds = qMin(8, 1 << (attempt - 1));
         }
         reply->deleteLater();
 
-        if (result.status != 429 || attempt == maxAttempts) {
+        const bool retryable = result.status == 429 ||
+                               (retryTransientErrors &&
+                                (result.status >= 500 ||
+                                 (result.status == 0 && result.networkError != QNetworkReply::NoError)));
+        if (!retryable || attempt == maxAttempts) {
             return result;
         }
-        qWarning() << "TeslaSyncEngine: server rate limit hit, retrying in" << waitSeconds << "s";
+        qWarning() << "TeslaSyncEngine: transient upload request failure (HTTP" << result.status
+                   << result.networkErrorString << "), retrying in" << waitSeconds << "s";
         QThread::msleep(static_cast<unsigned long>(waitSeconds) * 1000UL);
     }
     return result;
+}
+
+QString describeUploadRequestFailure(const QString& stage, const SyncHttpResult& result)
+{
+    QString detail = QStringLiteral("%1 failed (HTTP %2)").arg(stage).arg(result.status);
+    if (result.networkError != QNetworkReply::NoError || !result.networkErrorString.isEmpty()) {
+        detail += QStringLiteral("; network: %1").arg(result.networkErrorString);
+    }
+    const QString response = QString::fromUtf8(result.body.left(512)).simplified();
+    if (!response.isEmpty()) {
+        detail += QStringLiteral("; server: %1").arg(response);
+    }
+    return detail;
 }
 
 // Files at or above this size are uploaded in resumable multipart sessions.
@@ -1959,10 +1991,11 @@ void TeslaSyncEngine::executeSyncWith(const TeslaSync::RequestContext& ctx,
         const TeslaSync::FileEntry entry = toUpload[i];
         setCurrentFile(entry.path);
         emitProgress();
-        if (!uploadOneFile(tctx, entry, rootDir, syncId)) {
+        QString uploadError;
+        if (!uploadOneFile(tctx, entry, rootDir, syncId, &uploadError)) {
             QMutexLocker lock(&hardErrorMutex);
             if (hardError.isEmpty()) {
-                hardError = QStringLiteral("Upload failed for %1").arg(entry.path);
+                hardError = QStringLiteral("Upload failed for %1: %2").arg(entry.path, uploadError);
             }
             hardFailed.storeRelease(1);
         }
@@ -2260,7 +2293,8 @@ bool TeslaSyncEngine::downloadOneFile(const TeslaSync::RequestContext& ctx,
 bool TeslaSyncEngine::uploadOneFile(const TeslaSync::RequestContext& ctx,
                                     const TeslaSync::FileEntry& entry,
                                     const QDir& rootDir,
-                                    const QString& syncId)
+                                    const QString& syncId,
+                                    QString* errorOut)
 {
     QNetworkAccessManager* nam = ctx.nam;
     const QString accessToken = ctx.accessToken;
@@ -2269,7 +2303,11 @@ bool TeslaSyncEngine::uploadOneFile(const TeslaSync::RequestContext& ctx,
     QString localPath = rootDir.absoluteFilePath(entry.path);
     QFile file(localPath);
     if (!file.open(QIODevice::ReadOnly)) {
-        qWarning() << "Failed to open file for upload:" << localPath;
+        const QString detail = QStringLiteral("could not open local file: %1").arg(file.errorString());
+        if (errorOut) {
+            *errorOut = detail;
+        }
+        qWarning() << "TeslaSyncEngine: failed to open file for upload:" << localPath << file.errorString();
         return false;
     }
 
@@ -2291,7 +2329,11 @@ bool TeslaSyncEngine::uploadOneFile(const TeslaSync::RequestContext& ctx,
         m_authManager->markSessionRejected();
     }
     if (initiateStatus < 200 || initiateStatus >= 300) {
-        qWarning() << "Failed to initiate upload for" << entry.path << ":" << initiateStatus;
+        const QString detail = describeUploadRequestFailure(QStringLiteral("upload initialization"), initiateResult);
+        if (errorOut) {
+            *errorOut = detail;
+        }
+        qWarning().noquote() << "TeslaSyncEngine:" << entry.path << detail;
         file.close();
         return false;
     }
@@ -2312,11 +2354,15 @@ bool TeslaSyncEngine::uploadOneFile(const TeslaSync::RequestContext& ctx,
         const SyncHttpResult uploadResult = executeWithRateLimitRetry([&]() {
             file.seek(0);
             return nam->put(uploadReq, &file);
-        });
+        }, 5, true);
         file.close();
 
         if (uploadResult.status < 200 || uploadResult.status >= 300) {
-            qWarning() << "Failed to upload file" << entry.path << ":" << uploadResult.status;
+            const QString detail = describeUploadRequestFailure(QStringLiteral("blob PUT"), uploadResult);
+            if (errorOut) {
+                *errorOut = detail;
+            }
+            qWarning().noquote() << "TeslaSyncEngine:" << entry.path << detail;
             return false;
         }
     } else {
@@ -2341,7 +2387,11 @@ bool TeslaSyncEngine::uploadOneFile(const TeslaSync::RequestContext& ctx,
         executeWithRateLimitRetry([&]() { return nam->post(completeReq, QJsonDocument(completeJson).toJson()); });
 
     if (completeResult.status < 200 || completeResult.status >= 300) {
-        qWarning() << "Failed to complete upload for" << entry.path << ":" << completeResult.status;
+        const QString detail = describeUploadRequestFailure(QStringLiteral("upload finalization"), completeResult);
+        if (errorOut) {
+            *errorOut = detail;
+        }
+        qWarning().noquote() << "TeslaSyncEngine:" << entry.path << detail;
         return false;
     }
 
