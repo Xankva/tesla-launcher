@@ -270,6 +270,24 @@ bool manifestsEquivalent(const TeslaSync::Manifest& a, const TeslaSync::Manifest
 }
 
 // Paths that must never leave the local machine or corrupt the cloud copy.
+// Minecraft stores downloaded server resource-pack diagnostics in this file.
+// It is transient, device-specific debug metadata rather than game state, and
+// can contain server-provided URLs. Keep it out of cloud snapshots while
+// preserving the actual downloaded resource-pack files.
+bool isDeviceLocalMinecraftDownloadLog(const QString& relativePath)
+{
+    const QStringList segments = QDir::fromNativeSeparators(relativePath).toCaseFolded().split('/', Qt::SkipEmptyParts);
+    if (segments.size() < 3) {
+        return false;
+    }
+
+    const int last = segments.size() - 1;
+    const QString& gameDirectory = segments.at(last - 2);
+    return (gameDirectory == QStringLiteral("minecraft") || gameDirectory == QStringLiteral(".minecraft")) &&
+           segments.at(last - 1) == QStringLiteral("downloads") &&
+           segments.at(last) == QStringLiteral("log.json");
+}
+
 bool isUnsafeManifestPath(const QString& relativePath)
 {
     if (relativePath.isEmpty()) {
@@ -982,6 +1000,10 @@ TeslaSync::Manifest TeslaSyncEngine::generateManifestFromRoot(const QString& ins
         QString relativePath = rootDir.relativeFilePath(filePath);
         relativePath.replace('\\', '/');
 
+        if (isDeviceLocalMinecraftDownloadLog(relativePath)) {
+            continue;
+        }
+
         const QString lowercasePath = relativePath.toLower();
         if (pathByLowercase.contains(lowercasePath)) {
             qWarning() << "TeslaSyncEngine: case collision, skipping" << relativePath << "(collides with"
@@ -1358,6 +1380,9 @@ TeslaSync::Manifest TeslaSyncEngine::parseManifestObject(const QJsonObject& obj)
         const QJsonObject fileObj = fileVal.toObject();
         TeslaSync::FileEntry entry;
         entry.path = fileObj["path"].toString();
+        if (isDeviceLocalMinecraftDownloadLog(entry.path)) {
+            continue;
+        }
         const QString typeStr = fileObj["type"].toString();
         if (typeStr == "file") {
             entry.type = TeslaSync::FileType::File;
@@ -2946,6 +2971,9 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
                     QJsonObject fo = fileVal.toObject();
                     TeslaSync::FileEntry entry;
                     entry.path = fo["path"].toString();
+                    if (isDeviceLocalMinecraftDownloadLog(entry.path)) {
+                        continue;
+                    }
                     const QString typeStr = fo["type"].toString();
                     entry.type = (typeStr == "file")        ? TeslaSync::FileType::File
                                  : (typeStr == "directory") ? TeslaSync::FileType::Directory
