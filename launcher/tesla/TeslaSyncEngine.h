@@ -111,6 +111,9 @@ struct SyncPlan {
     qint64 totalBytesDown = 0;
 };
 
+//! Remove automatic transfers for paths with unresolved persisted conflicts.
+void protectOpenConflictPaths(SyncPlan& plan, const QList<ConflictRecord>& openConflicts);
+
 //! SHA-256 of a file, reusing knownEntry.checksum when size and modification
 //! time are unchanged (avoids re-reading unchanged modpack files on every sync).
 QString calculateFileHashCached(const QString& filePath, const FileEntry& knownEntry);

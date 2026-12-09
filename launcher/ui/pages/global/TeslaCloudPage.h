@@ -64,6 +64,8 @@ class TeslaCloudPage : public QWidget, public BasePage {
     void onDevicesChanged();
     void onSyncProgress(const QString& syncId, const TeslaSync::SyncProgress& progress);
     void onSyncCompleted(const QString& syncId, bool success, const QString& errorMessage);
+    void onIncrementalSyncCompleted(const QString& localInstanceId, const QString& cloudInstanceId, bool success,
+                                    const QString& error);
     void onConflictDetected(const QString& syncId, const QList<TeslaSync::ConflictInfo>& conflicts);
     void onValidationCompleted(const QString& instanceId, const TeslaSync::ValidationResult& result);
     void onRefreshClicked();

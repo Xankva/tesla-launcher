@@ -15,7 +15,7 @@ verification behavior is exercised end to end.
 """
 import hashlib
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -255,3 +255,60 @@ def test_modify_delete_conflict_information(client):
     assert m1.status_code == 200
     content = _download_blob(client, headers, _sha256(base_cfg))
     assert _sha256(content) == _sha256(base_cfg)
+
+
+
+def test_playtime_sync_accepts_launcher_array_payload(client):
+    """The Qt client posts a JSON array with account-owned device/instance IDs."""
+    player = f"playtime-sync-{uuid.uuid4().hex[:8]}"
+    headers = _microsoft_login(client, player)
+    device = _register_device(client, headers, "Laptop", "linux")
+
+    tesla_id = f"playtime-{uuid.uuid4().hex[:8]}"
+    created = client.post(
+        "/api/v1/instances/",
+        json={"tesla_instance_id": tesla_id, "name": "Playtime Test"},
+        headers=headers,
+    )
+    assert created.status_code in (200, 201), created.text
+    instance = client.get(
+        f"/api/v1/instances/by-tesla-id/{tesla_id}", headers=headers
+    ).json()
+
+    start = datetime.now(timezone.utc)
+    end = start + timedelta(seconds=90)
+    session = {
+        "instance_uuid": tesla_id,
+        "device_uuid": device["uuid"],
+        "start_time": start.isoformat(),
+        "end_time": end.isoformat(),
+        "duration_ms": 90_000,
+    }
+    params = {"instance_uuid": tesla_id, "device_uuid": device["uuid"]}
+
+    first = client.post(
+        "/api/v1/playtime/sync",
+        params=params,
+        json=[session],
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["synced"] == 1
+    assert first.json()["skipped"] == 0
+
+    # A retry of the same event must be idempotent.
+    retry = client.post(
+        "/api/v1/playtime/sync",
+        params=params,
+        json=[session],
+        headers=headers,
+    )
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["synced"] == 0
+    assert retry.json()["skipped"] == 1
+
+    aggregate = client.get(
+        f"/api/v1/playtime/instances/{instance['uuid']}", headers=headers
+    )
+    assert aggregate.status_code == 200, aggregate.text
+    assert aggregate.json()["total_duration_ms"] == 90_000
