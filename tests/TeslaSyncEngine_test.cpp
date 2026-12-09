@@ -21,6 +21,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include "../launcher/tesla/TeslaConflictResolver.h"
@@ -41,6 +43,7 @@ class TeslaSyncEngineTest : public QObject {
     void testRenameDetection();
     void testRenameDetectionLocalSide();
     void testHashCache();
+    void testMinecraftDownloadDebugLogExcludedFromManifest();
 
    private:
     QTemporaryDir* m_tempDir = nullptr;
@@ -114,6 +117,42 @@ void TeslaSyncEngineTest::testManifestGeneration()
     // Verify deterministic
     QString hash2 = TeslaSync::calculateFileHash(testFile);
     QCOMPARE(hash, hash2);
+}
+
+void TeslaSyncEngineTest::testMinecraftDownloadDebugLogExcludedFromManifest()
+{
+    QJsonArray files;
+    auto addFile = [&files](const QString& path) {
+        QJsonObject entry;
+        entry["path"] = path;
+        entry["type"] = "file";
+        entry["size"] = 4;
+        entry["checksum"] = "test-hash";
+        files.append(entry);
+    };
+
+    addFile("minecraft/downloads/log.json");
+    addFile(".minecraft/downloads/LOG.JSON");
+    addFile(".minecraft/downloads/cached-pack.zip");
+    addFile(".minecraft/logs/latest.log");
+    addFile("other/downloads/log.json");
+
+    QJsonObject manifestObject;
+    manifestObject["instance_id"] = "test-instance";
+    manifestObject["revision"] = 1;
+    manifestObject["files"] = files;
+
+    const TeslaSync::Manifest manifest = TeslaSyncEngine::parseManifestObject(manifestObject);
+    QStringList paths;
+    for (const auto& entry : manifest.files) {
+        paths.append(entry.path);
+    }
+
+    QVERIFY(!paths.contains("minecraft/downloads/log.json"));
+    QVERIFY(!paths.contains(".minecraft/downloads/LOG.JSON"));
+    QVERIFY(paths.contains(".minecraft/downloads/cached-pack.zip"));
+    QVERIFY(paths.contains(".minecraft/logs/latest.log"));
+    QVERIFY(paths.contains("other/downloads/log.json"));
 }
 
 void TeslaSyncEngineTest::testRenameDetection()
