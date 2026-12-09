@@ -252,10 +252,6 @@ void TeslaPlaytimeSync::submitSessionsToCloud(const QList<PlaytimeSession>& sess
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
 
-        QJsonObject syncJson;
-        syncJson["instance_uuid"] = teslaInstanceId;
-        syncJson["device_uuid"] = deviceUuid;
-
         QJsonArray sessionsArray;
         for (const auto& session : instanceSessions) {
             QJsonObject sessionObj;
@@ -271,9 +267,7 @@ void TeslaPlaytimeSync::submitSessionsToCloud(const QList<PlaytimeSession>& sess
             sessionObj["duration_ms"] = QJsonValue(static_cast<qlonglong>(qMax<qint64>(0, session.durationMs)));
             sessionsArray.append(sessionObj);
         }
-        syncJson["sessions"] = sessionsArray;
-
-        QJsonDocument doc(syncJson);
+        QJsonDocument doc(sessionsArray);
         QNetworkReply* reply = nam->post(req, doc.toJson());
 
         QEventLoop loop;

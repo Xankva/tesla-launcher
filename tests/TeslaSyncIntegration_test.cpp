@@ -49,6 +49,7 @@ class TeslaSyncIntegrationTest : public QObject {
     void testUnicodeFilenames();
     void testManifestSizeParsedAs64Bit();
     void testFirstSyncNoBaselineConflictOnDifferentContent();
+    void testOpenConflictsRemainExcludedFromAutomaticTransfers();
 
    private:
     QTemporaryDir* m_tempDir = nullptr;
@@ -712,6 +713,38 @@ void TeslaSyncIntegrationTest::testFirstSyncNoBaselineConflictOnDifferentContent
     // differing same path with no baseline -> conflict (do not overwrite either side)
     QCOMPARE(plan.conflicts.size(), 1);
     QCOMPARE(plan.conflicts[0], QString("options.txt"));
+}
+
+void TeslaSyncIntegrationTest::testOpenConflictsRemainExcludedFromAutomaticTransfers()
+{
+    TeslaSync::SyncPlan plan;
+    plan.toUpload.append(TeslaSync::FileEntry{QStringLiteral("config/settings.json"), TeslaSync::FileType::File,
+                                              120, QDateTime::currentDateTimeUtc(), QStringLiteral("local")});
+    plan.toUpload.append(TeslaSync::FileEntry{QStringLiteral("mods/example.jar"), TeslaSync::FileType::File,
+                                              300, QDateTime::currentDateTimeUtc(), QStringLiteral("mod")});
+    plan.toDownload.append(TeslaSync::FileEntry{QStringLiteral("config/settings.json"), TeslaSync::FileType::File,
+                                                140, QDateTime::currentDateTimeUtc(), QStringLiteral("remote")});
+    plan.toDeleteLocal.append(QStringLiteral("config/settings.json"));
+    plan.toDeleteRemote.append(QStringLiteral("config/settings.json"));
+    plan.renames.append({QStringLiteral("config/settings.json"), QStringLiteral("config/renamed.json")});
+    plan.totalBytesUp = 420;
+    plan.totalBytesDown = 140;
+
+    TeslaSync::ConflictRecord conflict;
+    conflict.relativePath = QStringLiteral("config/settings.json");
+    conflict.state = QStringLiteral("open");
+
+    TeslaSync::protectOpenConflictPaths(plan, {conflict});
+
+    QCOMPARE(plan.toUpload.size(), 1);
+    QCOMPARE(plan.toUpload.first().path, QStringLiteral("mods/example.jar"));
+    QVERIFY(plan.toDownload.isEmpty());
+    QVERIFY(plan.toDeleteLocal.isEmpty());
+    QVERIFY(plan.toDeleteRemote.isEmpty());
+    QVERIFY(plan.renames.isEmpty());
+    QVERIFY(plan.conflicts.contains(QStringLiteral("config/settings.json")));
+    QCOMPARE(plan.totalBytesUp, qint64(300));
+    QCOMPARE(plan.totalBytesDown, qint64(0));
 }
 
 QTEST_MAIN(TeslaSyncIntegrationTest)

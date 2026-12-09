@@ -4,14 +4,17 @@ name: Build (Linux + Windows)
 # install tree (executable plus the required Qt libraries, plugins and the
 # MSVC runtime) and, on Windows, an NSIS installer. Pushing a tag (for example
 # `v1.0.0`) also publishes a GitHub release with the installer, portable
-# builds and a generated changelog. No code signing and no extra secrets are
-# required.
+# builds and a generated changelog. Pull requests build both platforms and
+# run the CTest suite. No code signing and no extra secrets are required.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     tags:
       - 'v*.*.*'
@@ -126,6 +129,10 @@ jobs:
       - name: Build
         run: |
           cmake --build --preset default --config "$BUILD_TYPE"
+
+      - name: Run tests
+        run: |
+          ctest --test-dir build --build-config "$BUILD_TYPE" --output-on-failure
 
       # Running the raw .exe alone does not work on Windows: the Qt DLLs and
       # plugins (Qt6Core/Widgets/Network/NetworkAuth/Sql/Xml, platforms,

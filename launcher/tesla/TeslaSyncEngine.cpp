@@ -29,6 +29,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
+#include <QMetaObject>
+#include <QSet>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -43,6 +45,9 @@
 #include <QUrlQuery>
 #include <QUuid>
 #include <functional>
+#include <optional>
+#include <type_traits>
+#include <utility>
 #include "../minecraft/MinecraftInstance.h"
 #include "LocalSyncDatabase.h"
 #include "TeslaAccount.h"
@@ -290,9 +295,109 @@ bool isUnsafeManifestPath(const QString& relativePath)
     }
     return false;
 }
+
+// QSqlDatabase connections belong to the thread where they were opened.
+// The launcher opens LocalSyncDatabase on the application thread, while
+// incremental sync and multipart uploads run on worker threads. Serialize
+// database operations back onto the database object's owner thread.
+template <typename Function>
+auto invokeOnLocalDatabaseThread(TeslaSync::LocalSyncDatabase* database, Function&& function)
+    -> std::invoke_result_t<Function>
+{
+    using Result = std::invoke_result_t<Function>;
+    if (!database) {
+        if constexpr (std::is_void_v<Result>) {
+            return;
+        } else {
+            return Result{};
+        }
+    }
+
+    if (QThread::currentThread() == database->thread()) {
+        return function();
+    }
+
+    if constexpr (std::is_void_v<Result>) {
+        const bool invoked = QMetaObject::invokeMethod(
+            database, [&function]() { function(); }, Qt::BlockingQueuedConnection);
+        if (!invoked) {
+            qWarning() << "TeslaSyncEngine: could not dispatch database operation to owner thread";
+        }
+    } else {
+        std::optional<Result> result;
+        const bool invoked = QMetaObject::invokeMethod(
+            database, [&function, &result]() { result.emplace(function()); }, Qt::BlockingQueuedConnection);
+        if (!invoked || !result.has_value()) {
+            qWarning() << "TeslaSyncEngine: could not dispatch database operation to owner thread";
+            return Result{};
+        }
+        return std::move(*result);
+    }
+}
 }  // namespace
 
 namespace TeslaSync {
+
+void protectOpenConflictPaths(SyncPlan& plan, const QList<ConflictRecord>& openConflicts)
+{
+    QSet<QString> protectedPaths;
+    for (const auto& conflict : openConflicts) {
+        if (conflict.state == QStringLiteral("open") && !conflict.relativePath.isEmpty()) {
+            protectedPaths.insert(conflict.relativePath);
+        }
+    }
+    if (protectedPaths.isEmpty()) {
+        return;
+    }
+
+    auto filterFileEntries = [&protectedPaths](QList<FileEntry>& entries) {
+        QList<FileEntry> filtered;
+        for (const auto& entry : entries) {
+            if (!protectedPaths.contains(entry.path)) {
+                filtered.append(entry);
+            }
+        }
+        entries.swap(filtered);
+    };
+    auto filterPaths = [&protectedPaths](QList<QString>& entries) {
+        QList<QString> filtered;
+        for (const auto& path : entries) {
+            if (!protectedPaths.contains(path)) {
+                filtered.append(path);
+            }
+        }
+        entries.swap(filtered);
+    };
+
+    filterFileEntries(plan.toUpload);
+    filterFileEntries(plan.toDownload);
+    filterPaths(plan.toDeleteLocal);
+    filterPaths(plan.toDeleteRemote);
+
+    QList<QPair<QString, QString>> safeRenames;
+    for (const auto& rename : plan.renames) {
+        if (!protectedPaths.contains(rename.first) && !protectedPaths.contains(rename.second)) {
+            safeRenames.append(rename);
+        }
+    }
+    plan.renames.swap(safeRenames);
+
+    for (const auto& path : protectedPaths) {
+        if (!plan.conflicts.contains(path)) {
+            plan.conflicts.append(path);
+        }
+    }
+
+    plan.totalBytesUp = 0;
+    for (const auto& entry : plan.toUpload) {
+        plan.totalBytesUp += entry.size;
+    }
+    plan.totalBytesDown = 0;
+    for (const auto& entry : plan.toDownload) {
+        plan.totalBytesDown += entry.size;
+    }
+}
+
 
 QString calculateFileHash(const QString& filePath)
 {
@@ -537,10 +642,10 @@ void TeslaSyncEngine::refreshInstanceSyncStates()
         bool hasLocalBase = false;
         if (m_localDb) {
             // Any local instance mapped to this cloud id counts as "known".
-            const auto localId = m_localDb->localInstanceIdFor(cloudId);
+            const auto localId = invokeOnLocalDatabaseThread(m_localDb, [this, cloudId]() { return m_localDb->localInstanceIdFor(cloudId); });
             if (localId.has_value() && !localId->isEmpty()) {
                 wasKnown = true;
-                hasLocalBase = m_localDb->baseSnapshot(*localId).has_value();
+                hasLocalBase = invokeOnLocalDatabaseThread(m_localDb, [this, localId]() { return m_localDb->baseSnapshot(*localId).has_value(); });
             }
         }
         // Do NOT treat "server once listed it" as proof this client synced it:
@@ -696,7 +801,7 @@ bool TeslaSyncEngine::uploadBlobMultipart(const TeslaSync::RequestContext& ctx, 
     QSet<int> partsDone;
     if (m_localDb) {
         const QString resumeKey = QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size));
-        const QString saved = m_localDb->meta(resumeKey);
+        const QString saved = invokeOnLocalDatabaseThread(m_localDb, [this, resumeKey]() { return m_localDb->meta(resumeKey); });
         if (!saved.isEmpty()) {
             // Ask the server which parts survived; refresh part URLs.
             const QUrl statusUrl(baseUrl + "/api/v1/blobs/upload/multipart/" + saved);
@@ -714,7 +819,7 @@ bool TeslaSyncEngine::uploadBlobMultipart(const TeslaSync::RequestContext& ctx, 
                 qInfo() << "TeslaSyncEngine: resuming multipart upload for" << entry.path << "at" << partsDone.size() << "/" << partCount
                         << "parts";
             } else {
-                m_localDb->setMeta(resumeKey, QString());  // session gone; start fresh
+                invokeOnLocalDatabaseThread(m_localDb, [this, resumeKey]() { m_localDb->setMeta(resumeKey, QString()); });  // session gone; start fresh
             }
         }
     }
@@ -742,7 +847,7 @@ bool TeslaSyncEngine::uploadBlobMultipart(const TeslaSync::RequestContext& ctx, 
             return false;
         }
         if (m_localDb) {
-            m_localDb->setMeta(QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size)), uploadId);
+            invokeOnLocalDatabaseThread(m_localDb, [this, &entry, uploadId]() { m_localDb->setMeta(QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size)), uploadId); });
         }
     }
 
@@ -828,7 +933,7 @@ bool TeslaSyncEngine::uploadBlobMultipart(const TeslaSync::RequestContext& ctx, 
     }
 
     if (m_localDb) {
-        m_localDb->setMeta(QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size)), QString());
+        invokeOnLocalDatabaseThread(m_localDb, [this, &entry]() { m_localDb->setMeta(QStringLiteral("multipart_%1_%2").arg(entry.checksum, QString::number(entry.size)), QString()); });
     }
     qInfo() << "TeslaSyncEngine: multipart upload completed for" << entry.path << "(" << partCount << "parts)";
     return true;
@@ -2444,7 +2549,7 @@ QList<TeslaSync::ConflictRecord> TeslaSyncEngine::openConflicts(const QString& t
     if (!m_localDb) {
         return {};
     }
-    return m_localDb->conflicts(teslaInstanceId, true);
+    return invokeOnLocalDatabaseThread(m_localDb, [this, teslaInstanceId]() { return m_localDb->conflicts(teslaInstanceId, true); });
 }
 
 bool TeslaSyncEngine::resolveConflict(MinecraftInstance* instance, const QString& filePath, TeslaSync::ConflictResolution resolution)
@@ -2460,7 +2565,7 @@ bool TeslaSyncEngine::resolveConflict(MinecraftInstance* instance, const QString
     // that still reports success.
     TeslaSync::ConflictRecord record;
     bool found = false;
-    for (const auto& candidate : m_localDb->conflicts(cloudId, true)) {
+    for (const auto& candidate : invokeOnLocalDatabaseThread(m_localDb, [this, cloudId]() { return m_localDb->conflicts(cloudId, true); })) {
         if (candidate.relativePath == filePath) {
             record = candidate;
             found = true;
@@ -2632,7 +2737,7 @@ bool TeslaSyncEngine::resolveConflict(MinecraftInstance* instance, const QString
     // Move the baseline for this path to the remote version: the next sync
     // then converges in the chosen direction instead of re-detecting the
     // same conflict.
-    QString baselineJson = m_localDb->meta(QStringLiteral("base_manifest_%1").arg(cloudId));
+    QString baselineJson = invokeOnLocalDatabaseThread(m_localDb, [this, cloudId]() { return m_localDb->meta(QStringLiteral("base_manifest_%1").arg(cloudId)); });
     if (!baselineJson.isEmpty()) {
         QJsonDocument baselineDoc = QJsonDocument::fromJson(baselineJson.toUtf8());
         QJsonObject baselineObj = baselineDoc.object();
@@ -2670,12 +2775,14 @@ bool TeslaSyncEngine::resolveConflict(MinecraftInstance* instance, const QString
             updated.append(fo);
         }
         baselineObj["files"] = updated;
-        m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId),
-                           QString::fromUtf8(QJsonDocument(baselineObj).toJson(QJsonDocument::Compact)));
+        invokeOnLocalDatabaseThread(m_localDb, [this, cloudId, baselineObj]() {
+            m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId),
+                               QString::fromUtf8(QJsonDocument(baselineObj).toJson(QJsonDocument::Compact)));
+        });
     }
 
     if (resolutionName != QStringLiteral("manual_merge_pending")) {
-        m_localDb->resolveConflict(record.conflictId, resolutionName);
+        invokeOnLocalDatabaseThread(m_localDb, [this, record, resolutionName]() { return m_localDb->resolveConflict(record.conflictId, resolutionName); });
     }
 
     // Publish the result as the next cloud snapshot.
@@ -2826,7 +2933,7 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
     TeslaSync::Manifest baseline;
     if (m_localDb) {
         const QString baseKey = QStringLiteral("base_manifest_%1").arg(cloudId);
-        const QString baseJson = m_localDb->meta(baseKey, QString());
+        const QString baseJson = invokeOnLocalDatabaseThread(m_localDb, [this, baseKey]() { return m_localDb->meta(baseKey, QString()); });
         if (!baseJson.isEmpty()) {
             QJsonDocument baseDoc = QJsonDocument::fromJson(baseJson.toUtf8());
             if (baseDoc.isObject()) {
@@ -2960,6 +3067,22 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
         // No baseline + local has files => first link; let normal plan stand.
     }
 
+    // Conflicts survive beyond the sync that first detected them. Without this
+    // check, the next background pass sees the remote copy as the new baseline
+    // and may silently upload the still-unresolved local copy.
+    QList<TeslaSync::ConflictRecord> existingOpenConflicts;
+    QSet<QString> existingOpenConflictPaths;
+    if (m_localDb) {
+        existingOpenConflicts = invokeOnLocalDatabaseThread(
+            m_localDb, [this, cloudId]() { return m_localDb->conflicts(cloudId, true); });
+        for (const auto& conflict : existingOpenConflicts) {
+            if (!conflict.relativePath.isEmpty()) {
+                existingOpenConflictPaths.insert(conflict.relativePath);
+            }
+        }
+        TeslaSync::protectOpenConflictPaths(plan, existingOpenConflicts);
+    }
+
     // 5. Detect conflicts and preserve every version before touching files.
     // Conflicts must NEVER overwrite the cloud copy. We keep local files
     // untouched and force the committed manifest to retain the remote entry
@@ -2979,7 +3102,7 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
             baseMap[e.path] = e;
         for (const QString& conflictPath : plan.conflicts) {
             conflictSet.insert(conflictPath);
-            if (m_localDb) {
+            if (m_localDb && !existingOpenConflictPaths.contains(conflictPath)) {
                 TeslaSync::ConflictRecord record;
                 record.conflictId = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 record.cloudInstanceId = cloudId;
@@ -2990,7 +3113,7 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
                 record.state = QStringLiteral("open");
                 record.localCopyPath = QDir(instanceRoot).absoluteFilePath(conflictPath);
                 record.createdAt = QDateTime::currentDateTimeUtc();
-                m_localDb->upsertConflict(record);
+                invokeOnLocalDatabaseThread(m_localDb, [this, record]() { return m_localDb->upsertConflict(record); });
                 qInfo() << "TeslaSyncEngine: conflict recorded for" << conflictPath << "on instance" << cloudId;
             }
         }
@@ -3185,8 +3308,10 @@ bool TeslaSyncEngine::runIncrementalSyncWith(const TeslaSync::RequestContext& ct
             filesArray.append(fo);
         }
         mjson["files"] = filesArray;
-        m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId),
-                           QString::fromUtf8(QJsonDocument(mjson).toJson(QJsonDocument::Compact)));
+        invokeOnLocalDatabaseThread(m_localDb, [this, cloudId, mjson]() {
+            m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId),
+                               QString::fromUtf8(QJsonDocument(mjson).toJson(QJsonDocument::Compact)));
+        });
     }
     return commitOk;
 }
@@ -3474,7 +3599,7 @@ bool TeslaSyncEngine::restoreSnapshot(MinecraftInstance* instance, int revision)
     // Force a fresh baseline on the next sync: the old one describes a
     // different tree.
     if (m_localDb) {
-        m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId), QString());
+        invokeOnLocalDatabaseThread(m_localDb, [this, cloudId]() { m_localDb->setMeta(QStringLiteral("base_manifest_%1").arg(cloudId), QString()); });
     }
 
     {

@@ -75,6 +75,7 @@ TeslaCloudPage::TeslaCloudPage(QWidget* parent) : QWidget(parent), BasePage()
     auto syncEnginePtr = APPLICATION->syncEngine();
     connect(syncEnginePtr, &TeslaSyncEngine::syncProgress, this, &TeslaCloudPage::onSyncProgress);
     connect(syncEnginePtr, &TeslaSyncEngine::syncCompleted, this, &TeslaCloudPage::onSyncCompleted);
+    connect(syncEnginePtr, &TeslaSyncEngine::instanceSyncCompleted, this, &TeslaCloudPage::onIncrementalSyncCompleted);
     connect(syncEnginePtr, &TeslaSyncEngine::conflictDetected, this, &TeslaCloudPage::onConflictDetected);
     connect(syncEnginePtr, &TeslaSyncEngine::validationCompleted, this, &TeslaCloudPage::onValidationCompleted);
     connect(syncEnginePtr, &TeslaSyncEngine::instanceSyncStatesRefreshed, this, &TeslaCloudPage::onInstanceSyncStatesRefreshed);
@@ -855,6 +856,37 @@ void TeslaCloudPage::onSyncCompleted(const QString& syncId, bool success, const 
     updateStorageUsage();
 }
 
+void TeslaCloudPage::onIncrementalSyncCompleted(const QString& localInstanceId, const QString& cloudInstanceId,
+                                                       bool success, const QString& error)
+{
+    Q_UNUSED(cloudInstanceId);
+    if (!m_syncingInstances.contains(localInstanceId)) {
+        return;
+    }
+
+    m_syncingInstances.remove(localInstanceId);
+    MinecraftInstance* instance = findInstance(localInstanceId);
+    const QString displayName = instance ? instance->name() : localInstanceId;
+
+    if (success) {
+        m_syncStatusLabel->setText(tr("Sync completed successfully for %1").arg(displayName));
+    } else {
+        const QString detail = error.isEmpty() ? tr("The synchronization operation failed.") : error;
+        m_syncStatusLabel->setText(tr("Sync failed for %1: %2").arg(displayName, detail));
+        QMessageBox::warning(this, tr("Sync Failed"), detail);
+    }
+
+    if (m_syncingInstances.isEmpty()) {
+        m_overallProgressBar->setVisible(false);
+    }
+
+    if (auto* syncEngine = APPLICATION->syncEngine()) {
+        QTimer::singleShot(0, syncEngine, &TeslaSyncEngine::refreshInstanceSyncStates);
+    }
+    updateInstanceList();
+    updateStorageUsage();
+}
+
 void TeslaCloudPage::onConflictDetected(const QString& syncId, const QList<TeslaSync::ConflictInfo>& conflicts)
 {
     Q_UNUSED(syncId);
@@ -963,8 +995,9 @@ QWidget* TeslaCloudPage::createSyncActionWidget(const QString& instanceName, con
 void TeslaCloudPage::syncInstance(const QString& instanceName)
 {
     auto* syncEngine = APPLICATION->syncEngine();
-    if (!syncEngine)
+    if (!syncEngine) {
         return;
+    }
 
     if (!APPLICATION->authManager()->isMicrosoftAccount()) {
         QMessageBox::information(this, tr("Microsoft Account Required"),
@@ -978,59 +1011,27 @@ void TeslaCloudPage::syncInstance(const QString& instanceName)
         return;
     }
 
-    if (m_syncingInstances.contains(instance->id())) {
+    const QString localInstanceId = instance->id();
+    if (m_syncingInstances.contains(localInstanceId)) {
         return;
     }
 
-    const QString cloudId = cloudInstanceIdFor(instance);
-    auto manifest = syncEngine->generateManifest(instance);
-    if (manifest.files.isEmpty()) {
-        QMessageBox::information(this, tr("Empty Instance"), tr("Instance '%1' has no files to sync.").arg(instance->name()));
-        return;
-    }
-
+    m_syncingInstances.insert(localInstanceId);
     m_overallProgressBar->setVisible(true);
-    m_overallProgressBar->setMaximum(0);
-    m_syncStatusLabel->setText(tr("Preparing sync for %1...").arg(instance->name()));
-
-    auto remoteManifest = syncEngine->downloadManifest(cloudId, instance);
-    if (remoteManifest.files.isEmpty() && remoteManifest.revision == 0) {
-        // Instance is not in the cloud yet (or has no revision): upload it.
-        const bool ok = syncEngine->uploadManifest(manifest, instance);
-        m_overallProgressBar->setVisible(false);
-        if (ok) {
-            m_syncStatusLabel->setText(tr("Uploaded %1 to cloud").arg(instance->name()));
-            QTimer::singleShot(0, syncEngine, &TeslaSyncEngine::refreshInstanceSyncStates);
-        } else {
-            m_syncStatusLabel->setText(tr("Upload failed for %1").arg(instance->name()));
-            QMessageBox::warning(this, tr("Upload Failed"), tr("Failed to upload instance '%1' to Tesla Cloud.").arg(instance->name()));
-        }
-        updateInstanceList();
-        return;
-    }
-
-    auto plan = syncEngine->createSyncPlan(manifest, remoteManifest, remoteManifest.baselineRevision);
-    if (plan.toUpload.isEmpty() && plan.toDownload.isEmpty() && plan.toDeleteLocal.isEmpty() && plan.toDeleteRemote.isEmpty() &&
-        plan.conflicts.isEmpty()) {
-        m_overallProgressBar->setVisible(false);
-        m_syncStatusLabel->setText(tr("%1 is already up to date").arg(instance->name()));
-        QTimer::singleShot(0, syncEngine, &TeslaSyncEngine::refreshInstanceSyncStates);
-        updateInstanceList();
-        return;
-    }
-
-    QString syncId = syncEngine->startSync(cloudId, plan, instance);
-    if (syncId.isEmpty()) {
-        m_overallProgressBar->setVisible(false);
-        m_syncStatusLabel->setText(tr("Could not start sync for %1").arg(instance->name()));
-        return;
-    }
-
-    m_syncingInstances.insert(instance->id());
-    m_syncIdToInstance.insert(syncId, instance->id());
-    m_overallProgressBar->setMaximum(0);
+    m_overallProgressBar->setRange(0, 0);
     m_syncStatusLabel->setText(tr("Syncing %1...").arg(instance->name()));
     updateInstanceList();
+
+    if (!syncEngine->syncInstanceIncremental(instance, QStringLiteral("manual"))) {
+        m_syncingInstances.remove(localInstanceId);
+        if (m_syncingInstances.isEmpty()) {
+            m_overallProgressBar->setVisible(false);
+        }
+        m_syncStatusLabel->setText(tr("Could not start sync for %1").arg(instance->name()));
+        QMessageBox::warning(this, tr("Sync Failed"),
+                             tr("Tesla Cloud could not queue synchronization for '%1'.").arg(instance->name()));
+        updateInstanceList();
+    }
 }
 
 void TeslaCloudPage::cancelSync(const QString& instanceName)
