@@ -356,6 +356,24 @@ auto invokeOnLocalDatabaseThread(TeslaSync::LocalSyncDatabase* database, Functio
 
 namespace TeslaSync {
 
+bool isUnregisteredCloudInstance404(int httpStatus, const QByteArray& responseBody, int requestedRevision)
+{
+    if (httpStatus != 404 || requestedRevision > 0) {
+        return false;
+    }
+
+    const QJsonDocument errorDocument = QJsonDocument::fromJson(responseBody);
+    if (!errorDocument.isObject()) {
+        return false;
+    }
+
+    // The backend uses this exact detail when the Tesla ID has never been
+    // registered. Other 404s (e.g. a missing revision or manifest blob) must
+    // not be silently interpreted as a new, empty instance.
+    const QString detail = errorDocument.object().value(QStringLiteral("detail")).toString().trimmed();
+    return detail.compare(QStringLiteral("Instance not found"), Qt::CaseInsensitive) == 0;
+}
+
 void protectOpenConflictPaths(SyncPlan& plan, const QList<ConflictRecord>& openConflicts)
 {
     QSet<QString> protectedPaths;
@@ -1441,10 +1459,23 @@ TeslaSync::ManifestDownloadResult TeslaSyncEngine::downloadManifestWithResult(co
     result.httpStatus = status;
 
     if (status == 404) {
-        // No manifest exists (new instance / unknown revision). This is not an
-        // error - callers may treat it as empty cloud state.
-        result.status = TeslaSync::ManifestDownloadResult::Status::NotFound;
-        result.error = QStringLiteral("Manifest not found");
+        if (TeslaSync::isUnregisteredCloudInstance404(status, data, revision)) {
+            // Only an explicitly unknown Tesla instance is a valid empty
+            // cloud state. A missing stored manifest blob or a broken
+            // revision chain must abort instead of being overwritten as
+            // revision 1 by the next sync.
+            result.status = TeslaSync::ManifestDownloadResult::Status::NotFound;
+            result.error = QStringLiteral("Cloud instance not found");
+        } else {
+            const QJsonDocument errorDocument = QJsonDocument::fromJson(data);
+            const QString detail = errorDocument.isObject()
+                                       ? errorDocument.object().value(QStringLiteral("detail")).toString().trimmed()
+                                       : QString();
+            result.error = detail.isEmpty()
+                               ? QStringLiteral("Manifest download returned HTTP 404")
+                               : QStringLiteral("Manifest download returned HTTP 404: %1").arg(detail);
+            qWarning() << "TeslaSyncEngine:" << result.error;
+        }
         return result;
     }
     if (status < 200 || status >= 300) {
