@@ -44,6 +44,7 @@ class TeslaSyncEngineTest : public QObject {
     void testRenameDetectionLocalSide();
     void testHashCache();
     void testMinecraftDownloadDebugLogExcludedFromManifest();
+    void testManifest404Classification();
 
    private:
     QTemporaryDir* m_tempDir = nullptr;
@@ -450,6 +451,20 @@ void TeslaSyncEngineTest::testHashCache()
     TeslaSync::FileEntry staleTime = known;
     staleTime.modifiedAt = known.modifiedAt.addSecs(-5);
     QCOMPARE(TeslaSync::calculateFileHashCached(path, staleTime), realHash);
+}
+
+void TeslaSyncEngineTest::testManifest404Classification()
+{
+    const QByteArray unknownInstance = R"json({"detail":"Instance not found"})json";
+    const QByteArray missingBlob = R"json({"detail":"Manifest blob not found in storage"})json";
+    const QByteArray missingRevision = R"json({"detail":"Revision 27 not found"})json";
+
+    QVERIFY(TeslaSync::isUnregisteredCloudInstance404(404, unknownInstance, 0));
+    QVERIFY(!TeslaSync::isUnregisteredCloudInstance404(404, missingBlob, 0));
+    QVERIFY(!TeslaSync::isUnregisteredCloudInstance404(404, missingRevision, 0));
+    QVERIFY(!TeslaSync::isUnregisteredCloudInstance404(404, unknownInstance, 27));
+    QVERIFY(!TeslaSync::isUnregisteredCloudInstance404(500, unknownInstance, 0));
+    QVERIFY(!TeslaSync::isUnregisteredCloudInstance404(404, QByteArray("not json"), 0));
 }
 
 QTEST_MAIN(TeslaSyncEngineTest)
